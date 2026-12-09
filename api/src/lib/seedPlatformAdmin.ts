@@ -2,9 +2,11 @@
  * Optional platform-admin bootstrap.
  * Only runs when SEED_PLATFORM_ADMIN_EMAIL + SEED_PLATFORM_ADMIN_PASSWORD are set.
  * Leave unset in production unless you intentionally want a bootstrap admin.
+ *
+ * bcrypt is loaded lazily so worker processes that import api/mysql.js do not
+ * crash at module load when bcrypt is only needed for this rare seed path.
  */
 import crypto from 'crypto';
-import bcrypt from 'bcrypt';
 import type { PoolConnection } from 'mysql2/promise';
 import { env } from '../config/env';
 import { logger } from './logger';
@@ -16,6 +18,7 @@ export async function seedPlatformAdmin(conn: PoolConnection): Promise<void> {
     return;
   }
 
+  const bcrypt = (await import('bcrypt')).default;
   const email = emailRaw.toLowerCase();
   const name = env.SEED_PLATFORM_ADMIN_NAME?.trim() || 'Platform Admin';
   const passwordHash = await bcrypt.hash(password, env.BCRYPT_ROUNDS);
