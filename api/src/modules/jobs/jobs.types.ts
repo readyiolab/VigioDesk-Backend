@@ -6,9 +6,18 @@ export const createJobSchema = z.object({
     tool: z.enum(SUPPORTED_TOOLS as [string, ...string[]], {
       errorMap: () => ({ message: `Invalid tool name. Must be one of: ${SUPPORTED_TOOLS.join(', ')}` }),
     }),
-    inputFiles: z.array(z.string().min(1, 'File key cannot be empty')).min(1, 'At least one input file is required'),
+    inputFiles: z
+      .array(z.string().min(1, 'File key cannot be empty'))
+      .default([]),
     options: z.record(z.any()).default({}),
   }),
 });
 
+export const detectFormFieldsSchema = z.object({
+  body: z.object({
+    fileKey: z.string().min(1),
+  }),
+});
+
 export type CreateJobInput = z.infer<typeof createJobSchema>['body'];
+export type DetectFormFieldsInput = z.infer<typeof detectFormFieldsSchema>['body'];

@@ -15,6 +15,7 @@ import trackingRoutes from '../modules/tracking/tracking.routes';
 import webreportsRoutes from '../modules/webreports/webreports.routes';
 import publicWebReportsRoutes from '../modules/webreports/public.routes';
 import assetsRoutes from '../modules/assets/assets.routes';
+import workflowsRoutes from '../modules/workflows/workflows.routes';
 
 const router = Router();
 
@@ -27,6 +28,7 @@ router.use('/users', usersRoutes);
 router.use('/assets', assetsRoutes);
 router.use('/upload', uploadRoutes);
 router.use('/jobs', jobsRoutes);
+router.use('/workflows', workflowsRoutes);
 router.use('/billing', billingRoutes);
 router.use('/ai', aiRoutes);
 router.use('/cloud', cloudRoutes);

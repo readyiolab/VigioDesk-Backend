@@ -19,14 +19,54 @@ export const TOOL_INPUT_TYPES: Record<ToolName, FileCategory[]> = {
   jpgToPdf: ['image'],
   pdfToJpg: ['pdf'],
   rotate: ['pdf'],
-  watermark: ['pdf'],
+  watermark: ['pdf', 'image'], // PDF first; optional image overlay as 2nd file
   protect: ['pdf'],
+  unlock: ['pdf'],
+  pageNumbers: ['pdf'],
   officeConvert: ['pdf', 'office'], // to-pdf accepts office; from-pdf accepts pdf
   ocr: ['pdf', 'image'],
+  organize: ['pdf'],
+  crop: ['pdf'],
+  redact: ['pdf'],
+  editPdf: ['pdf', 'image'], // PDF first; optional stamp images follow
+  fillPdf: ['pdf'],
+  pdfToMarkdown: ['pdf'],
+  compare: ['pdf'],
+  htmlToPdf: [], // URL/HTML in options — no upload required
+  pdfa: ['pdf'],
+  repair: ['pdf'],
+  scanToPdf: ['image'],
+  workflow: ['pdf'],
 };
 
-export const HEAVY_TOOLS: ToolName[] = ['compress', 'officeConvert', 'ocr', 'merge', 'pdfToJpg'];
-export const LIGHT_TOOLS: ToolName[] = ['split', 'jpgToPdf', 'rotate', 'watermark', 'protect'];
+export const HEAVY_TOOLS: ToolName[] = [
+  'compress',
+  'officeConvert',
+  'ocr',
+  'merge',
+  'pdfToJpg',
+  'htmlToPdf',
+  'pdfa',
+  'pdfToMarkdown',
+  'compare',
+  'workflow',
+];
+export const LIGHT_TOOLS: ToolName[] = [
+  'split',
+  'jpgToPdf',
+  'rotate',
+  'watermark',
+  'protect',
+  'unlock',
+  'pageNumbers',
+  'organize',
+  'crop',
+  'redact',
+  'editPdf',
+  'fillPdf',
+  'repair',
+  'scanToPdf',
+];
 
 export interface PlanLimits {
   maxDailyOps: number;

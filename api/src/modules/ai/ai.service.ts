@@ -10,7 +10,7 @@ import { detectFileCategory } from '../../../../shared/fileType';
 import { PLAN_LIMITS, AI_EXTRACT_QUEUE } from '../../../../shared/constants';
 import { getAiProvider, isAiConfigured, type AiMessage } from '../../lib/ai/provider';
 import { toAiAppError } from '../../lib/ai/errors';
-import type { ChatInput, ExplainInput, SummarizeInput } from './ai.types';
+import type { ChatInput, ExplainInput, MarkdownInput, SummarizeInput, TranslateInput } from './ai.types';
 import { asPlan, getStorageForUser, resolveUserStorageContext } from '../../lib/storage';
 import type { Plan } from '../../../../shared/types';
 import { aiExtractQueue, enqueueAiExtract } from '../../lib/letterQueues';
@@ -106,6 +106,41 @@ export const aiService = {
         ...history.map((m) => ({ role: m.role, content: m.content }) as AiMessage),
       ];
       return this.runOneShot(userId, plan, messages, 1024);
+    });
+  },
+
+  async translate(userId: string, plan: Plan, input: TranslateInput) {
+    return withAiSlot('pdf-ai', userId, 2, async () => {
+      const text = await this.prepareDocument(userId, input.fileKey);
+      const lang = input.targetLanguage || 'Spanish';
+      return this.runOneShot(userId, asPlan(plan), [
+        {
+          role: 'system',
+          content:
+            'You translate document text faithfully. Preserve headings, lists, and paragraph breaks. Do not add commentary.',
+        },
+        {
+          role: 'user',
+          content: `Translate the following document into ${lang}. Keep structure intact.\n\n--- DOCUMENT ---\n${text}`,
+        },
+      ], 2048);
+    });
+  },
+
+  async toMarkdown(userId: string, plan: Plan, input: MarkdownInput) {
+    return withAiSlot('pdf-ai', userId, 2, async () => {
+      const text = await this.prepareDocument(userId, input.fileKey);
+      return this.runOneShot(userId, asPlan(plan), [
+        {
+          role: 'system',
+          content:
+            'Convert document text into clean GitHub-flavored Markdown. Preserve headings, lists, tables when possible, and links. Output only Markdown.',
+        },
+        {
+          role: 'user',
+          content: `Convert this document to Markdown:\n\n--- DOCUMENT ---\n${text}`,
+        },
+      ], 2048);
     });
   },
 

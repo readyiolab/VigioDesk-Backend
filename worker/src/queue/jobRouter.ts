@@ -18,8 +18,22 @@ import { pdfToJpgProcessor } from '../processors/pdfToJpg.processor';
 import { rotateProcessor } from '../processors/rotate.processor';
 import { watermarkProcessor } from '../processors/watermark.processor';
 import { protectProcessor } from '../processors/protect.processor';
+import { unlockProcessor } from '../processors/unlock.processor';
+import { pageNumbersProcessor } from '../processors/pageNumbers.processor';
 import { officeConvertProcessor } from '../processors/officeConvert.processor';
 import { ocrProcessor } from '../processors/ocr.processor';
+import { organizeProcessor } from '../processors/organize.processor';
+import { cropProcessor } from '../processors/crop.processor';
+import { redactProcessor } from '../processors/redact.processor';
+import { editPdfProcessor } from '../processors/editPdf.processor';
+import { fillPdfProcessor } from '../processors/fillPdf.processor';
+import { pdfToMarkdownProcessor } from '../processors/pdfToMarkdown.processor';
+import { compareProcessor } from '../processors/compare.processor';
+import { htmlToPdfProcessor } from '../processors/htmlToPdf.processor';
+import { pdfaProcessor } from '../processors/pdfa.processor';
+import { repairProcessor } from '../processors/repair.processor';
+import { scanToPdfProcessor } from '../processors/scanToPdf.processor';
+import { workflowProcessor } from '../processors/workflow.processor';
 
 /**
  * Optional malware scan. Only runs when CLAMAV_ENABLED is true, in which case it
@@ -110,11 +124,53 @@ export async function jobRouter(job: Job<JobPayload>): Promise<void> {
         case 'protect':
           result = await protectProcessor(jobId, inputFiles, options as any);
           break;
+        case 'unlock':
+          result = await unlockProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'pageNumbers':
+          result = await pageNumbersProcessor(jobId, inputFiles, options as any);
+          break;
         case 'officeConvert':
           result = await officeConvertProcessor(jobId, inputFiles, options as any);
           break;
         case 'ocr':
           result = await ocrProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'organize':
+          result = await organizeProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'crop':
+          result = await cropProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'redact':
+          result = await redactProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'editPdf':
+          result = await editPdfProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'fillPdf':
+          result = await fillPdfProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'pdfToMarkdown':
+          result = await pdfToMarkdownProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'compare':
+          result = await compareProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'htmlToPdf':
+          result = await htmlToPdfProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'pdfa':
+          result = await pdfaProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'repair':
+          result = await repairProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'scanToPdf':
+          result = await scanToPdfProcessor(jobId, inputFiles, options as any);
+          break;
+        case 'workflow':
+          result = await workflowProcessor(jobId, inputFiles, options as any);
           break;
         default:
           throw new Error(`Unsupported tool: ${tool}`);

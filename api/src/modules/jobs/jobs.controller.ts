@@ -62,6 +62,19 @@ export const jobsController = {
     }
   },
 
+  async detectFormFields(req: Request, res: Response, next: NextFunction) {
+    try {
+      const { id: userId, organizationId, storageBindingId } = req.user;
+      const result = await jobsService.detectFormFields(userId, req.body.fileKey, {
+        organizationId,
+        storageBindingId,
+      });
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  },
+
   /**
    * Server-Sent Events stream of live job progress. Pushes updates instead of
    * the client polling. EventSource can't send an Authorization header, so the

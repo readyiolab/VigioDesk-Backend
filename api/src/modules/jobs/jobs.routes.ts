@@ -3,11 +3,17 @@ import { jobsController } from './jobs.controller';
 import { authMiddleware } from '../../middleware/auth.middleware';
 import { validate } from '../../middleware/validate.middleware';
 import { pollRateLimiter } from '../../middleware/rateLimit.middleware';
-import { createJobSchema } from './jobs.types';
+import { createJobSchema, detectFormFieldsSchema } from './jobs.types';
 
 const router = Router();
 
 router.post('/', authMiddleware, validate(createJobSchema), jobsController.createJob);
+router.post(
+  '/detect-form-fields',
+  authMiddleware,
+  validate(detectFormFieldsSchema),
+  jobsController.detectFormFields
+);
 // Thin list endpoints (must be registered before /:jobId)
 router.get('/active', authMiddleware, pollRateLimiter, jobsController.listActive);
 router.get('/recent', authMiddleware, pollRateLimiter, jobsController.listRecent);

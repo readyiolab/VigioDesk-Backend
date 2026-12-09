@@ -128,6 +128,19 @@ async function initializeDatabase(dbPool: Pool): Promise<void> {
         INDEX idx_webhook_processed (processedAt)
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS tbl_pdf_workflow (
+        id VARCHAR(255) PRIMARY KEY,
+        userId VARCHAR(255) NOT NULL,
+        name VARCHAR(120) NOT NULL,
+        stepsJson JSON NOT NULL,
+        createdAt DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+        updatedAt DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+        INDEX idx_pdf_workflow_user (userId),
+        FOREIGN KEY (userId) REFERENCES tbl_user(id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    `);
     await ensureColumn(
       conn,
       'tbl_webhook_event',

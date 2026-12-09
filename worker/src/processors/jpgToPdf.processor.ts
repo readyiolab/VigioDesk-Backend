@@ -7,18 +7,44 @@ import { downloadFromS3, uploadToS3, cleanupLocalFile } from '../storage/s3';
 import { logger } from '../lib/logger';
 import { JpgToPdfOptions } from '../../../shared/types';
 
+const PAGE_PORTRAIT = { w: 595.28, h: 841.89 }; // A4
+const PAGE_LANDSCAPE = { w: 841.89, h: 595.28 };
+
+function drawRect(
+  fit: 'fill' | 'contain' | 'cover',
+  pageW: number,
+  pageH: number,
+  imgW: number,
+  imgH: number
+): { x: number; y: number; width: number; height: number } {
+  if (fit === 'fill') {
+    return { x: 0, y: 0, width: pageW, height: pageH };
+  }
+
+  const scaleContain = Math.min(pageW / imgW, pageH / imgH);
+  const scaleCover = Math.max(pageW / imgW, pageH / imgH);
+  const scale = fit === 'cover' ? scaleCover : scaleContain;
+  const width = imgW * scale;
+  const height = imgH * scale;
+  return {
+    x: (pageW - width) / 2,
+    y: (pageH - height) / 2,
+    width,
+    height,
+  };
+}
+
 export async function jpgToPdfProcessor(
   jobId: string,
   inputFileKeys: string[],
   options: JpgToPdfOptions
 ): Promise<{ outputFileKey: string }> {
-  logger.info({ jobId, imageCount: inputFileKeys.length }, 'Starting JPG to PDF processing');
+  logger.info({ jobId, imageCount: inputFileKeys.length, options }, 'Starting JPG to PDF processing');
 
   const localPaths: string[] = [];
   let pdfLocalPath = '';
 
   try {
-    // 1. Download input images with bounded concurrency
     const DOWNLOAD_CONCURRENCY = 4;
     const downloaded: string[] = new Array(inputFileKeys.length);
     let nextIdx = 0;
@@ -33,50 +59,34 @@ export async function jpgToPdfProcessor(
     localPaths.push(...downloaded);
 
     const pdfDoc = await PDFDocument.create();
+    const fit = options.fit || 'contain';
+    const orientation = options.orientation || 'portrait';
+    const pageSize = orientation === 'landscape' ? PAGE_LANDSCAPE : PAGE_PORTRAIT;
 
-    // 2. Process each image with Sharp and embed in PDF
     for (const imgPath of localPaths) {
-      // Normalize image to JPEG using Sharp (converts PNG/WebP to JPG and fetches metadata)
       const sharpImg = sharp(imgPath);
       const metadata = await sharpImg.metadata();
-      
-      const width = metadata.width || 600;
-      const height = metadata.height || 800;
-
-      // Convert to standard JPEG format
+      const imgW = metadata.width || 600;
+      const imgH = metadata.height || 800;
       const jpegBuffer = await sharpImg.jpeg({ quality: 90 }).toBuffer();
-
-      // Embed the JPEG into the PDF Document
       const embeddedJpg = await pdfDoc.embedJpg(jpegBuffer);
 
-      // Create a page with same dimensions as the image
-      const page = pdfDoc.addPage([width, height]);
-      
-      // Draw the image filling the entire page
-      page.drawImage(embeddedJpg, {
-        x: 0,
-        y: 0,
-        width: width,
-        height: height,
-      });
+      const page = pdfDoc.addPage([pageSize.w, pageSize.h]);
+      const box = drawRect(fit, pageSize.w, pageSize.h, imgW, imgH);
+      page.drawImage(embeddedJpg, box);
     }
 
     const pdfBytes = await pdfDoc.save();
-
-    // 3. Save PDF locally
     const tempDir = path.join(process.cwd(), 'temp');
+    if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
     pdfLocalPath = path.join(tempDir, `jpg_to_pdf_${crypto.randomUUID()}.pdf`);
     await fs.promises.writeFile(pdfLocalPath, pdfBytes);
 
-    // 4. Upload to S3
     const destinationKey = `pdf-saas-results/job-${jobId}/converted_${Date.now()}.pdf`;
     const outputFileKey = await uploadToS3(pdfLocalPath, destinationKey, 'application/pdf');
-
     return { outputFileKey };
   } finally {
     localPaths.forEach((p) => cleanupLocalFile(p));
-    if (pdfLocalPath) {
-      cleanupLocalFile(pdfLocalPath);
-    }
+    if (pdfLocalPath) cleanupLocalFile(pdfLocalPath);
   }
 }

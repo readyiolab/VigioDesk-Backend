@@ -30,28 +30,37 @@ export async function ocrProcessor(
     // 1. Download input file
     localInputPath = await downloadFromS3(inputFileKeys[0]);
     const tempDir = path.dirname(localInputPath);
+    const inputExt = path.extname(localInputPath).toLowerCase();
+    const imageExts = new Set(['.jpg', '.jpeg', '.png', '.webp', '.tif', '.tiff', '.bmp']);
 
-    // 2. Rasterize PDF to JPEGs using pdftoppm (from poppler-utils on Ubuntu)
-    const rasterPrefix = path.join(tempDir, `ocr_raster_${crypto.randomUUID()}`);
-    await executeBinary(resolvePdftoppm(), ['-jpeg', '-r', '150', localInputPath, rasterPrefix]);
+    let pageImages: string[] = [];
 
-    const dirFiles = fs.readdirSync(tempDir);
-    const prefixBase = path.basename(rasterPrefix);
+    if (imageExts.has(inputExt)) {
+      // Direct image OCR — skip pdftoppm
+      pageImages = [localInputPath];
+    } else {
+      // 2. Rasterize PDF to JPEGs using pdftoppm (from poppler-utils on Ubuntu)
+      const rasterPrefix = path.join(tempDir, `ocr_raster_${crypto.randomUUID()}`);
+      await executeBinary(resolvePdftoppm(), ['-jpeg', '-r', '150', localInputPath, rasterPrefix]);
 
-    const pageImages = dirFiles
-      .filter((file) => file.startsWith(prefixBase) && file.endsWith('.jpg'))
-      .map((file) => path.join(tempDir, file))
-      .sort((a, b) => {
-        const numA = parseInt(a.match(/-(\d+)\.jpg$/)?.[1] || '0', 10);
-        const numB = parseInt(b.match(/-(\d+)\.jpg$/)?.[1] || '0', 10);
-        return numA - numB;
-      });
+      const dirFiles = fs.readdirSync(tempDir);
+      const prefixBase = path.basename(rasterPrefix);
 
-    if (pageImages.length === 0) {
-      throw new Error('Failed to rasterize PDF for OCR (no images generated)');
+      pageImages = dirFiles
+        .filter((file) => file.startsWith(prefixBase) && file.endsWith('.jpg'))
+        .map((file) => path.join(tempDir, file))
+        .sort((a, b) => {
+          const numA = parseInt(a.match(/-(\d+)\.jpg$/)?.[1] || '0', 10);
+          const numB = parseInt(b.match(/-(\d+)\.jpg$/)?.[1] || '0', 10);
+          return numA - numB;
+        });
+
+      if (pageImages.length === 0) {
+        throw new Error('Failed to rasterize PDF for OCR (no images generated)');
+      }
+
+      rasterFiles.push(...pageImages);
     }
-
-    rasterFiles.push(...pageImages);
 
     // 3. Run Tesseract on each page image to output a searchable PDF page
     // Requires: tesseract-ocr + language packs (e.g. tesseract-ocr-eng tesseract-ocr-hin)

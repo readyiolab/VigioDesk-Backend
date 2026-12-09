@@ -34,6 +34,22 @@ export const aiController = {
     }
   },
 
+  async translate(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json(await aiService.translate(req.user.id, req.user.plan, req.body));
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async toMarkdown(req: Request, res: Response, next: NextFunction) {
+    try {
+      res.status(200).json(await aiService.toMarkdown(req.user.id, req.user.plan, req.body));
+    } catch (err) {
+      next(err);
+    }
+  },
+
   async getQuota(req: Request, res: Response, next: NextFunction) {
     try {
       res.status(200).json(await aiService.getQuota(req.user.id, req.user.plan));

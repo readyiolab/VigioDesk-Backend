@@ -3,7 +3,14 @@ import { aiController } from './ai.controller';
 import { authMiddleware, requireFullAccount, requireVerifiedEmail } from '../../middleware/auth.middleware';
 import { aiRateLimiter } from '../../middleware/rateLimit.middleware';
 import { validate } from '../../middleware/validate.middleware';
-import { aiPresignSchema, chatSchema, explainSchema, summarizeSchema } from './ai.types';
+import {
+  aiPresignSchema,
+  chatSchema,
+  explainSchema,
+  markdownSchema,
+  summarizeSchema,
+  translateSchema,
+} from './ai.types';
 
 const router = Router();
 
@@ -14,10 +21,12 @@ router.use(authMiddleware, requireFullAccount, requireVerifiedEmail);
 router.get('/quota', aiController.getQuota);
 router.post('/presign', validate(aiPresignSchema), aiController.presignUpload);
 
-// The three AI actions share the per-minute limiter (the monthly credit quota
+// The AI actions share the per-minute limiter (the monthly credit quota
 // is the real spend guardrail; this caps burst).
 router.post('/summarize', aiRateLimiter, validate(summarizeSchema), aiController.summarize);
 router.post('/explain', aiRateLimiter, validate(explainSchema), aiController.explain);
 router.post('/chat', aiRateLimiter, validate(chatSchema), aiController.chat);
+router.post('/translate', aiRateLimiter, validate(translateSchema), aiController.translate);
+router.post('/markdown', aiRateLimiter, validate(markdownSchema), aiController.toMarkdown);
 
 export default router;

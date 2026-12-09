@@ -40,6 +40,25 @@ export const chatSchema = z.object({
   }),
 });
 
+export const translateSchema = z.object({
+  body: z.object({
+    fileKey: z.string().min(1, 'fileKey is required'),
+    targetLanguage: z
+      .string()
+      .min(2)
+      .max(40)
+      .default('Spanish'),
+  }),
+});
+
+export const markdownSchema = z.object({
+  body: z.object({
+    fileKey: z.string().min(1, 'fileKey is required'),
+  }),
+});
+
 export type SummarizeInput = z.infer<typeof summarizeSchema>['body'];
 export type ExplainInput = z.infer<typeof explainSchema>['body'];
 export type ChatInput = z.infer<typeof chatSchema>['body'];
+export type TranslateInput = z.infer<typeof translateSchema>['body'];
+export type MarkdownInput = z.infer<typeof markdownSchema>['body'];

@@ -2,6 +2,7 @@ import { db } from '../../lib/mysql';
 import { pushToQueue } from '../../lib/queue';
 import {
   deleteObject,
+  getObjectBytes,
   getSignedDownloadUrl,
 } from '../../lib/s3';
 import { env } from '../../config/env';
@@ -33,9 +34,81 @@ async function validateInputs(
   maxFileSize: number,
   bindingId: string | null,
   organizationId: string | null,
-  userId: string
+  userId: string,
+  options: Record<string, any> = {}
 ): Promise<void> {
-  const allowed = TOOL_INPUT_TYPES[tool];
+  let allowed = TOOL_INPUT_TYPES[tool] || [];
+
+  if (tool === 'htmlToPdf') {
+    const url = String(options.url || '').trim();
+    const html = String(options.html || '').trim();
+    if (!url && !html) {
+      throw new AppError('HTML to PDF requires a URL or HTML content.', 400);
+    }
+    if (url && !/^https?:\/\//i.test(url)) {
+      throw new AppError('URL must start with http:// or https://', 400);
+    }
+    return;
+  }
+
+  if (!inputFiles.length) {
+    throw new AppError('At least one input file is required.', 400);
+  }
+
+  if (tool === 'compare' && inputFiles.length < 2) {
+    throw new AppError('Compare requires two PDF files.', 400);
+  }
+
+  if (tool === 'workflow') {
+    const steps = Array.isArray(options.steps) ? options.steps : [];
+    if (!steps.length) throw new AppError('Workflow requires at least one step.', 400);
+  }
+
+  // Office convert is direction-specific: Office→PDF vs PDF→Office.
+  if (tool === 'officeConvert') {
+    const direction = options.direction === 'from-pdf' ? 'from-pdf' : 'to-pdf';
+    allowed = direction === 'from-pdf' ? ['pdf'] : ['office'];
+    if (direction === 'from-pdf') {
+      const fmt = options.targetFormat;
+      if (!fmt || !['docx', 'pptx', 'xlsx'].includes(fmt)) {
+        throw new AppError('PDF to Office requires targetFormat: docx, pptx, or xlsx.', 400);
+      }
+    }
+  }
+
+  if (tool === 'unlock' && !String(options.password || '').trim()) {
+    throw new AppError('Password is required to unlock this PDF.', 400);
+  }
+
+  if (tool === 'watermark') {
+    const hasImage = inputFiles.length > 1;
+    const text = String(options.text || '').trim();
+    if (!hasImage && !text) {
+      throw new AppError('Provide watermark text or upload an image.', 400);
+    }
+  }
+
+  if (tool === 'organize') {
+    const pages = Array.isArray(options.pages) ? options.pages : [];
+    if (!pages.length) throw new AppError('Organize requires a non-empty pages list.', 400);
+  }
+
+  if (tool === 'redact') {
+    const regions = Array.isArray(options.regions) ? options.regions : [];
+    if (!regions.length) throw new AppError('Redact requires at least one region.', 400);
+  }
+
+  if (tool === 'editPdf') {
+    const stamps = Array.isArray(options.stamps) ? options.stamps : [];
+    if (!stamps.length) throw new AppError('Edit PDF requires at least one stamp.', 400);
+  }
+
+  if (tool === 'fillPdf') {
+    const values = options.values && typeof options.values === 'object' ? options.values : null;
+    if (!values || !Object.keys(values).length) {
+      throw new AppError('Fill PDF requires form field values.', 400);
+    }
+  }
 
   for (const key of inputFiles) {
     if (!isOwnedUploadKey(key, userId, organizationId)) {
@@ -70,6 +143,11 @@ async function validateInputs(
       await deleteObject(key, bindingId);
       throw new AppError(`An uploaded file is not a valid input for this tool.`, 400);
     }
+  }
+
+  // Watermark: first file must be PDF; optional second file is the image.
+  if (tool === 'watermark' && probes[0]?.category !== 'pdf') {
+    throw new AppError('Watermark requires a PDF as the first file.', 400);
   }
 }
 
@@ -111,7 +189,8 @@ export const jobsService = {
       limits.maxFileSize,
       storageBindingId,
       organizationId,
-      userId
+      userId,
+      options || {}
     );
     const validate_inputs_ms = Date.now() - validateStarted;
 
@@ -278,5 +357,46 @@ export const jobsService = {
       job.storageBindingId
     );
     return { url };
+  },
+
+  /**
+   * List AcroForm field names from an uploaded PDF (for the fillPdf / Forms tool).
+   */
+  async detectFormFields(userId: string, fileKey: string, ctx: CreateJobContext = {}) {
+    let organizationId =
+      ctx.organizationId !== undefined ? ctx.organizationId : await getOrganizationIdForUser(userId);
+    let storageBindingId =
+      ctx.storageBindingId !== undefined
+        ? ctx.storageBindingId
+        : await getActiveStorageBindingId(organizationId);
+
+    if (!isOwnedUploadKey(fileKey, userId, organizationId)) {
+      throw new AppError('Invalid file key for this account.', 403);
+    }
+
+    const { PDFDocument } = await import('pdf-lib');
+
+    let bytes: Buffer;
+    try {
+      bytes = await getObjectBytes(fileKey, storageBindingId);
+    } catch (err) {
+      await reportRuntimeStorageFailure(organizationId, err);
+      throw new AppError('Uploaded file could not be found. Please re-upload.', 400);
+    }
+
+    const pdf = await PDFDocument.load(bytes, { ignoreEncryption: true });
+    const form = pdf.getForm();
+    const fields = form.getFields().map((field) => {
+      const name = field.getName();
+      const ctor = field.constructor.name;
+      let type: 'text' | 'checkbox' | 'dropdown' | 'radio' | 'other' = 'text';
+      if (ctor.includes('CheckBox')) type = 'checkbox';
+      else if (ctor.includes('Dropdown')) type = 'dropdown';
+      else if (ctor.includes('RadioGroup')) type = 'radio';
+      else if (!ctor.includes('Text')) type = 'other';
+      return { name, type };
+    });
+
+    return { fields, pageCount: pdf.getPageCount() };
   },
 };
