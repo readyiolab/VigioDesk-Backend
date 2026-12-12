@@ -127,8 +127,10 @@ export const diagramNodeSchema = z.object({
 
 export const diagramEdgeSchema = z.object({
   id: z.string().min(1),
-  source: z.string().min(1),
-  target: z.string().min(1),
+  source: z.string().default(''),
+  target: z.string().default(''),
+  sourcePoint: z.tuple([z.number(), z.number()]).optional(),
+  targetPoint: z.tuple([z.number(), z.number()]).optional(),
   label: z.string().optional().default(''),
   style: edgeStyleSchema.optional(),
   tooltip: z.string().optional(),
