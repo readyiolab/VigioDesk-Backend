@@ -143,6 +143,20 @@ async function processLetterZip(job: Job<LetterZipJob>): Promise<void> {
   );
 }
 
+function meaningfulLength(text: string): number {
+  return text.replace(/\s+/g, '').length;
+}
+
+async function extractWithPoppler(localPath: string): Promise<string> {
+  try {
+    const { extractPdfText } = await import('../lib/pdfText');
+    return await extractPdfText(localPath, { requireText: false });
+  } catch (err: any) {
+    logger.warn({ err: err?.message || err }, 'AI extract: pdftotext fallback failed');
+    return '';
+  }
+}
+
 async function extractPdfTextFromFile(localPath: string): Promise<string> {
   const bytes = await fsp.readFile(localPath);
   if (bytes.length > AI_MAX_BYTES) {
@@ -150,24 +164,37 @@ async function extractPdfTextFromFile(localPath: string): Promise<string> {
       `This PDF is too large for AI processing (max ${Math.floor(AI_MAX_BYTES / 1024 / 1024)}MB).`
     );
   }
+
+  let text = '';
   const parser = new PDFParse({ data: new Uint8Array(bytes) });
   try {
     const result = await parser.getText();
-    let text = (result.text ?? '').trim();
-    if (!text || text.length < 20) {
-      throw new Error(
-        'This PDF has little or no extractable text. Run OCR first, then try AI again.'
-      );
-    }
-    if (text.length > AI_MAX_TEXT_CHARS) {
-      text =
-        text.slice(0, AI_MAX_TEXT_CHARS) +
-        '\n\n[Document truncated — too long to process in full.]';
-    }
-    return text;
+    text = (result.text ?? '').trim();
+  } catch (err: any) {
+    logger.warn({ err: err?.message || err }, 'AI extract: pdf-parse failed');
   } finally {
     await parser.destroy().catch(() => undefined);
   }
+
+  // pdf-parse often returns almost nothing for repaired / odd encodings — try Poppler.
+  if (meaningfulLength(text) < 40) {
+    const popplerText = (await extractWithPoppler(localPath)).trim();
+    if (meaningfulLength(popplerText) > meaningfulLength(text)) {
+      text = popplerText;
+    }
+  }
+
+  if (meaningfulLength(text) < 20) {
+    throw new Error(
+      'This PDF has little or no extractable text. Run OCR first, then try AI again.'
+    );
+  }
+  if (text.length > AI_MAX_TEXT_CHARS) {
+    text =
+      text.slice(0, AI_MAX_TEXT_CHARS) +
+      '\n\n[Document truncated — too long to process in full.]';
+  }
+  return text;
 }
 
 async function processAiExtract(job: Job<AiExtractJob>): Promise<{ text: string }> {

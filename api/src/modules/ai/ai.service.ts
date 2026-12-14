@@ -112,18 +112,29 @@ export const aiService = {
   async translate(userId: string, plan: Plan, input: TranslateInput) {
     return withAiSlot('pdf-ai', userId, 2, async () => {
       const text = await this.prepareDocument(userId, input.fileKey);
+      if (text.replace(/\s+/g, '').length < 20) {
+        throw new AppError(
+          'This PDF has little or no extractable text. Run OCR first, then try translate again.',
+          422
+        );
+      }
       const lang = input.targetLanguage || 'Spanish';
       return this.runOneShot(userId, asPlan(plan), [
         {
           role: 'system',
           content:
-            'You translate document text faithfully. Preserve headings, lists, and paragraph breaks. Do not add commentary.',
+            `You are a professional document translator. Translate the DOCUMENT block into ${lang} faithfully. ` +
+            'Preserve headings, lists, and paragraph breaks. Output ONLY the translation. ' +
+            'Never ask the user to provide text. Never say the document is missing. ' +
+            'If a short phrase cannot be translated, keep it and continue.',
         },
         {
           role: 'user',
-          content: `Translate the following document into ${lang}. Keep structure intact.\n\n--- DOCUMENT ---\n${text}`,
+          content:
+            `Translate the entire DOCUMENT below into ${lang}. Keep structure intact.\n\n` +
+            `--- DOCUMENT START ---\n${text}\n--- DOCUMENT END ---`,
         },
-      ], 2048);
+      ], 4096);
     });
   },
 
@@ -177,9 +188,13 @@ export const aiService = {
     const cacheKey = `${AI_TEXT_CACHE_PREFIX}${fileKey}`;
     try {
       const cached = await redis.get(cacheKey);
-      if (cached) {
-        logger.info({ fileKey }, 'AI text cache hit');
+      // Ignore near-empty cache entries (bad extracts that made the model say "document missing")
+      if (cached && cached.replace(/\s+/g, '').length >= 20) {
+        logger.info({ fileKey, chars: cached.length }, 'AI text cache hit');
         return cached;
+      }
+      if (cached) {
+        await redis.del(cacheKey).catch(() => undefined);
       }
     } catch (err) {
       logger.warn({ err }, 'AI text cache read failed — extracting fresh');
