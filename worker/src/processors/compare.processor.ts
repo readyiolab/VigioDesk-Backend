@@ -48,8 +48,9 @@ export async function compareProcessor(
     leftPath = await downloadFromS3(inputFileKeys[0]);
     rightPath = await downloadFromS3(inputFileKeys[1]);
     const ignoreWs = options.ignoreWhitespace !== false;
-    const leftText = await extractPdfText(leftPath);
-    const rightText = await extractPdfText(rightPath);
+    // requireText on the first file so missing pdftotext / empty scans fail clearly.
+    const leftText = await extractPdfText(leftPath, { requireText: true });
+    const rightText = await extractPdfText(rightPath, { requireText: true });
     const diffs = diffLines(normalizeLines(leftText, ignoreWs), normalizeLines(rightText, ignoreWs));
 
     const pdf = await PDFDocument.create();

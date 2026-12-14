@@ -27,10 +27,42 @@ export async function htmlToPdfProcessor(
       args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
     });
     const page = await browser.newPage();
+    const landscape = Boolean(options.landscape);
+    await page.setViewport({
+      width: landscape ? 1280 : 1024,
+      height: landscape ? 800 : 1400,
+      deviceScaleFactor: 1,
+    });
+    await page.emulateMediaType('print');
+
     if (url) {
-      await page.goto(url, { waitUntil: 'networkidle2', timeout: 60_000 });
+      await page.goto(url, { waitUntil: 'networkidle2', timeout: 90_000 });
     } else {
-      await page.setContent(html, { waitUntil: 'networkidle0', timeout: 60_000 });
+      await page.setContent(html, { waitUntil: 'networkidle0', timeout: 90_000 });
+    }
+
+    try {
+      await page.evaluate(async () => {
+        // @ts-ignore - browser context
+        if (document.fonts?.ready) await document.fonts.ready;
+        // Nudge lazy-loaded content into view
+        const total = Math.max(
+          // @ts-ignore
+          document.body?.scrollHeight || 0,
+          // @ts-ignore
+          document.documentElement?.scrollHeight || 0
+        );
+        const step = 800;
+        for (let y = 0; y < total; y += step) {
+          // @ts-ignore
+          window.scrollTo(0, y);
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        // @ts-ignore
+        window.scrollTo(0, 0);
+      });
+    } catch {
+      /* optional enrichment */
     }
 
     const tempDir = path.join(process.cwd(), 'temp');
@@ -40,8 +72,9 @@ export async function htmlToPdfProcessor(
     await page.pdf({
       path: outPath,
       format: options.format === 'Letter' ? 'Letter' : 'A4',
-      landscape: Boolean(options.landscape),
+      landscape,
       printBackground: true,
+      preferCSSPageSize: true,
       margin: { top: '12mm', right: '12mm', bottom: '12mm', left: '12mm' },
     });
 

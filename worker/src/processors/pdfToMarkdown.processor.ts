@@ -7,9 +7,6 @@ import { extractPdfText } from '../lib/pdfText';
 import { PdfToMarkdownOptions } from '../../../shared/types';
 
 function toMarkdown(text: string, structured: boolean): string {
-  if (!text.trim()) {
-    return '# PDF\n\n_(No extractable text layer. Run OCR first.)_\n';
-  }
   if (!structured) {
     return `# Document\n\n${text}\n`;
   }
@@ -53,7 +50,7 @@ export async function pdfToMarkdownProcessor(
   let outPath = '';
   try {
     localInputPath = await downloadFromS3(inputFileKeys[0]);
-    const text = await extractPdfText(localInputPath);
+    const text = await extractPdfText(localInputPath, { requireText: true });
     const md = toMarkdown(text, options.structured !== false);
 
     const tempDir = path.join(process.cwd(), 'temp');

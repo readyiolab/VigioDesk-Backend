@@ -1,17 +1,28 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { PDFDocument } from 'pdf-lib';
 import { downloadFromS3, uploadToS3, cleanupLocalFile } from '../storage/s3';
 import { executeBinary } from '../lib/exec';
 import { logger } from '../lib/logger';
 import { RepairOptions } from '../../../shared/types';
 
+async function repairWithPdfLib(localInputPath: string, outPath: string): Promise<void> {
+  const bytes = await fs.promises.readFile(localInputPath);
+  const pdf = await PDFDocument.load(bytes, {
+    ignoreEncryption: true,
+    updateMetadata: false,
+  });
+  const outBytes = await pdf.save({ useObjectStreams: true });
+  await fs.promises.writeFile(outPath, outBytes);
+}
+
 export async function repairProcessor(
   jobId: string,
   inputFileKeys: string[],
-  _options: RepairOptions
+  options: RepairOptions
 ): Promise<{ outputFileKey: string }> {
-  logger.info({ jobId }, 'Starting Repair PDF');
+  logger.info({ jobId, force: options.force }, 'Starting Repair PDF');
   if (!inputFileKeys.length) throw new Error('No input file provided');
 
   let localInputPath = '';
@@ -23,7 +34,7 @@ export async function repairProcessor(
     if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
     outPath = path.join(tempDir, `repair_${crypto.randomUUID()}.pdf`);
 
-    // qpdf rewrite is a common salvage path for corrupt linearization / streams.
+    let usedQpdf = false;
     try {
       await executeBinary('qpdf', [
         '--object-streams=generate',
@@ -33,16 +44,39 @@ export async function repairProcessor(
         localInputPath,
         outPath,
       ]);
+      usedQpdf = true;
     } catch (err: any) {
-      // Last resort: ignore warnings and force write what can be recovered.
-      logger.warn({ jobId, err }, 'qpdf repair soft-failed; retrying with --warning-exit-0');
-      await executeBinary('qpdf', [
-        '--warning-exit-0',
-        '--object-streams=generate',
-        '--',
-        localInputPath,
-        outPath,
-      ]);
+      const msg = String(err?.message || err);
+      const missing = msg.includes('ENOENT') || /was not found \(ENOENT\)/i.test(msg);
+      if (!missing) {
+        try {
+          logger.warn({ jobId, err }, 'qpdf repair soft-failed; retrying with --warning-exit-0');
+          await executeBinary('qpdf', [
+            '--warning-exit-0',
+            '--object-streams=generate',
+            '--',
+            localInputPath,
+            outPath,
+          ]);
+          usedQpdf = true;
+        } catch (err2: any) {
+          logger.warn({ jobId, err: err2 }, 'qpdf rewrite failed; falling back to pdf-lib');
+        }
+      } else {
+        logger.warn({ jobId }, 'qpdf not installed; falling back to pdf-lib repair');
+      }
+    }
+
+    if (!usedQpdf || !fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {
+      try {
+        await repairWithPdfLib(localInputPath, outPath);
+      } catch (libErr: any) {
+        throw new Error(
+          `Repair failed. ${usedQpdf ? '' : 'qpdf is not available and '}pdf-lib could not rebuild the file: ${
+            libErr?.message || libErr
+          }`
+        );
+      }
     }
 
     if (!fs.existsSync(outPath) || fs.statSync(outPath).size === 0) {

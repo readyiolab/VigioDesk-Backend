@@ -141,6 +141,25 @@ async function validateInputs(
 
     if (!allowed.includes(category as import('../../../../shared/fileType').FileCategory)) {
       await deleteObject(key, bindingId);
+      if (tool === 'officeConvert') {
+        const direction = options.direction === 'from-pdf' ? 'from-pdf' : 'to-pdf';
+        if (direction === 'to-pdf') {
+          throw new AppError(
+            category === 'pdf'
+              ? 'Office → PDF needs a Word, Excel, or PowerPoint file — this upload looks like a PDF. Switch to PDF → Office, or upload a .docx / .xlsx / .pptx.'
+              : category === 'image'
+                ? 'Office → PDF needs a Word, Excel, or PowerPoint file — this upload looks like an image.'
+                : 'Office → PDF needs a Word, Excel, or PowerPoint file (content check failed). Upload a real .docx, .xlsx, .pptx, or legacy .doc / .xls / .ppt.',
+            400
+          );
+        }
+        throw new AppError(
+          category === 'office'
+            ? 'PDF → Office needs a PDF file — this upload looks like an Office document. Switch to Office → PDF.'
+            : 'PDF → Office needs a PDF file (content check failed).',
+          400
+        );
+      }
       throw new AppError(`An uploaded file is not a valid input for this tool.`, 400);
     }
   }
@@ -394,7 +413,20 @@ export const jobsService = {
       else if (ctor.includes('Dropdown')) type = 'dropdown';
       else if (ctor.includes('RadioGroup')) type = 'radio';
       else if (!ctor.includes('Text')) type = 'other';
-      return { name, type };
+
+      let options: string[] | undefined;
+      try {
+        if (type === 'dropdown' || type === 'radio') {
+          const opts = (field as any).getOptions?.();
+          if (Array.isArray(opts) && opts.length) {
+            options = opts.map((o: any) => String(o));
+          }
+        }
+      } catch {
+        /* some pdf-lib field types may not expose options */
+      }
+
+      return { name, type, ...(options ? { options } : {}) };
     });
 
     return { fields, pageCount: pdf.getPageCount() };

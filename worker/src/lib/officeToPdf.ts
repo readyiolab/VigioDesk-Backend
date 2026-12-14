@@ -7,11 +7,27 @@ async function runLibreOffice(args: string[]): Promise<void> {
   try {
     await executeBinary(loBinary, args);
   } catch (loErr: any) {
-    if (process.platform === 'win32' && String(loErr?.message || '').includes('ENOENT')) {
-      await executeBinary('libreoffice', args);
-    } else {
-      throw loErr;
+    const msg = String(loErr?.message || loErr);
+    if (process.platform === 'win32' && msg.includes('ENOENT')) {
+      try {
+        await executeBinary('libreoffice', args);
+        return;
+      } catch (fallbackErr: any) {
+        const fb = String(fallbackErr?.message || fallbackErr);
+        if (fb.includes('ENOENT')) {
+          throw new Error(
+            'LibreOffice is not installed on the worker (soffice / libreoffice not found on PATH). Install LibreOffice to enable Office Convert.'
+          );
+        }
+        throw fallbackErr;
+      }
     }
+    if (msg.includes('ENOENT')) {
+      throw new Error(
+        'LibreOffice is not installed on the worker (soffice / libreoffice not found on PATH). Install LibreOffice to enable Office Convert.'
+      );
+    }
+    throw loErr;
   }
 }
 
