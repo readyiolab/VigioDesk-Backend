@@ -1,39 +1,39 @@
 import { QueueEvents } from 'bullmq';
 import { redis } from './redis';
-import { HEAVY_JOBS_QUEUE, LIGHT_JOBS_QUEUE } from '../../../shared/constants';
+import { PDF_JOB_QUEUES } from '../../../shared/constants';
 import { logger } from './logger';
 
 // QueueEvents open a dedicated blocking connection and poll Redis continuously.
-// To avoid burning Redis commands when nobody is watching a job (the common idle
-// case), we create them lazily on the first SSE subscriber and tear them down
-// when the last one disconnects. Only active processing with an open stream
-// incurs any Redis traffic here.
-let heavyEvents: QueueEvents | null = null;
-let lightEvents: QueueEvents | null = null;
+// Create them lazily on the first SSE subscriber and tear them down when the
+// last one disconnects so idle API nodes incur zero Redis traffic.
+let queueEventsList: QueueEvents[] | null = null;
 let subscriberCount = 0;
 
-function ensureEvents(): [QueueEvents, QueueEvents] {
-  if (!heavyEvents) {
-    heavyEvents = new QueueEvents(HEAVY_JOBS_QUEUE, { connection: redis.duplicate() as any });
-    heavyEvents.setMaxListeners(0);
-    heavyEvents.on('error', (err) => logger.warn({ err }, 'heavy QueueEvents error'));
+function ensureEvents(): QueueEvents[] {
+  if (!queueEventsList) {
+    queueEventsList = PDF_JOB_QUEUES.map((name) => {
+      const qe = new QueueEvents(name, { connection: redis.duplicate() as any });
+      qe.setMaxListeners(0);
+      qe.on('error', (err) => logger.warn({ err, queue: name }, 'QueueEvents error'));
+      return qe;
+    });
   }
-  if (!lightEvents) {
-    lightEvents = new QueueEvents(LIGHT_JOBS_QUEUE, { connection: redis.duplicate() as any });
-    lightEvents.setMaxListeners(0);
-    lightEvents.on('error', (err) => logger.warn({ err }, 'light QueueEvents error'));
-  }
-  return [heavyEvents, lightEvents];
+  return queueEventsList;
 }
 
 function maybeTeardown(): void {
   if (subscriberCount > 0) return;
-  const toClose = [heavyEvents, lightEvents];
-  heavyEvents = null;
-  lightEvents = null;
+  const toClose = queueEventsList;
+  queueEventsList = null;
+  if (!toClose) return;
   for (const qe of toClose) {
-    qe?.close().catch(() => undefined);
+    qe.close().catch(() => undefined);
   }
+}
+
+export function closeAllQueueEvents(): void {
+  subscriberCount = 0;
+  maybeTeardown();
 }
 
 export interface JobEventHandlers {
@@ -43,12 +43,11 @@ export interface JobEventHandlers {
 }
 
 /**
- * Subscribes to BullMQ events for a single job across both queues and returns an
- * unsubscribe function. Lets the API push job updates to clients (SSE) instead
- * of polling the database. Connections are reference-counted (see above).
+ * Subscribes to BullMQ events for a single job across all PDF queues and
+ * returns an unsubscribe function. Connections are reference-counted.
  */
 export function subscribeJob(jobId: string, handlers: JobEventHandlers): () => void {
-  const [heavy, light] = ensureEvents();
+  const list = ensureEvents();
   subscriberCount++;
 
   const onProgress = ({ jobId: id, data }: { jobId: string; data: any }) => {
@@ -61,7 +60,7 @@ export function subscribeJob(jobId: string, handlers: JobEventHandlers): () => v
     if (id === jobId) handlers.onFailed?.(failedReason);
   };
 
-  for (const qe of [heavy, light]) {
+  for (const qe of list) {
     qe.on('progress', onProgress);
     qe.on('completed', onCompleted);
     qe.on('failed', onFailed);
@@ -71,7 +70,7 @@ export function subscribeJob(jobId: string, handlers: JobEventHandlers): () => v
   return () => {
     if (unsubscribed) return;
     unsubscribed = true;
-    for (const qe of [heavy, light]) {
+    for (const qe of list) {
       qe.off('progress', onProgress);
       qe.off('completed', onCompleted);
       qe.off('failed', onFailed);

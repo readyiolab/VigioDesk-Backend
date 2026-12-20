@@ -114,8 +114,17 @@ async function runAuth(
     }
 
     let revoked = false;
+    let cached: CachedUser | null = null;
     try {
-      revoked = decoded.jti ? await isTokenRevoked(decoded.jti) : false;
+      const [revokedRes, cachedRes] = await Promise.all([
+        decoded.jti ? isTokenRevoked(decoded.jti) : Promise.resolve(false),
+        getCachedUser(decoded.userId).catch((err) => {
+          logger.warn({ err }, 'Redis unavailable, skipping user cache read');
+          return null;
+        }),
+      ]);
+      revoked = revokedRes;
+      cached = cachedRes;
     } catch (err) {
       // Fail closed: if Redis is down we cannot confirm the token was not revoked.
       logger.error({ err }, 'Redis unavailable for token revocation check — rejecting request');
@@ -124,22 +133,21 @@ async function runAuth(
     if (revoked) {
       throw new AppError('This session has been logged out', 401);
     }
-
-    let cached: CachedUser | null = null;
-    try {
-      cached = await getCachedUser(decoded.userId);
-    } catch (err) {
-      logger.warn({ err }, 'Redis unavailable, skipping user cache read');
-    }
     // Old cache payloads without org fields must be refreshed
     if (cached && (cached.organizationId === undefined || cached.storageBindingId === undefined)) {
       cached = null;
     }
     if (!cached) {
-      const user = await db.select(
-        'tbl_user',
-        'id, plan, emailVerified, organizationId',
-        'id = ?',
+      // Single LEFT JOIN instead of 3 sequential queries on every cache miss.
+      const user = await db.query<any>(
+        `SELECT u.id, u.plan, u.emailVerified, u.organizationId AS userOrgId,
+                o.id AS ownedOrgId,
+                s.activeBindingId, s.provider AS storageProvider
+           FROM tbl_user u
+           LEFT JOIN tbl_organization o ON o.ownerUserId = u.id
+           LEFT JOIN tbl_org_storage_config s ON s.organizationId = COALESCE(u.organizationId, o.id)
+          WHERE u.id = ?
+          LIMIT 1`,
         [decoded.userId]
       );
       if (!user) {
@@ -155,31 +163,18 @@ async function runAuth(
           rawVerified.length > 0 &&
           rawVerified[0] !== 0);
 
-      let organizationId = (user.organizationId as string) || null;
-      if (!organizationId) {
-        const org = await db.select('tbl_organization', 'id', 'ownerUserId = ?', [
-          decoded.userId,
-        ]);
-        if (org?.id) {
-          organizationId = org.id as string;
-          await db
-            .update('tbl_user', { organizationId }, 'id = ?', [decoded.userId])
-            .catch(() => undefined);
-        }
+      let organizationId = (user.userOrgId as string) || null;
+      if (!organizationId && user.ownedOrgId) {
+        organizationId = user.ownedOrgId as string;
+        void db
+          .update('tbl_user', { organizationId }, 'id = ?', [decoded.userId])
+          .catch(() => undefined);
       }
 
-      let storageBindingId: string | null = null;
-      if (organizationId) {
-        const cfg = await db.select(
-          'tbl_org_storage_config',
-          'activeBindingId, provider',
-          'organizationId = ?',
-          [organizationId]
-        );
-        if (cfg && cfg.provider !== 'PLATFORM' && cfg.activeBindingId) {
-          storageBindingId = cfg.activeBindingId as string;
-        }
-      }
+      const storageBindingId =
+        organizationId && user.storageProvider && user.storageProvider !== 'PLATFORM' && user.activeBindingId
+          ? (user.activeBindingId as string)
+          : null;
 
       cached = {
         id: user.id,

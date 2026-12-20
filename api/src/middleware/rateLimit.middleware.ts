@@ -1,16 +1,22 @@
 import rateLimit, { Options } from 'express-rate-limit';
 import { RedisStore } from 'rate-limit-redis';
-import { redis } from '../lib/redis';
+import { redisHttp } from '../lib/redis';
 
 /**
  * Builds a Redis-backed store so limits are shared across all API replicas
  * and survive restarts (the default in-memory store is per-process only).
+ * Uses the fail-fast redisHttp client so a Redis blip never hangs HTTP.
  */
 function redisStore(prefix: string) {
   return new RedisStore({
-    sendCommand: (...args: string[]) => (redis as any).call(...args),
+    sendCommand: (...args: string[]) => (redisHttp as any).call(...args),
     prefix,
   });
+}
+
+/** Prefer authenticated user ID over IP so NAT/VPN/office users don't block each other. */
+function userOrIpKey(req: any): string {
+  return req.user?.id ? `u:${req.user.id}` : `ip:${req.ip || 'anon'}`;
 }
 
 const common: Partial<Options> = {
@@ -21,11 +27,13 @@ const common: Partial<Options> = {
   passOnStoreError: true,
 };
 
-// General API limiter: generous, keyed per IP.
+// General API limiter: generous, keyed per authenticated user when available
+// (falls back to IP for anonymous traffic).
 export const rateLimiter = rateLimit({
   ...common,
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 300,
+  max: 600,
+  keyGenerator: userOrIpKey,
   store: redisStore('rl:general:'),
   message: {
     status: 'error',
@@ -74,7 +82,8 @@ export const webhookRateLimiter = rateLimit({
 export const designerRateLimiter = rateLimit({
   ...common,
   windowMs: 60 * 1000,
-  max: 90, // ~1.5 saves/s sustained
+  max: 120, // ~2 saves/s sustained
+  keyGenerator: userOrIpKey,
   store: redisStore('rl:designer:'),
   message: {
     status: 'error',
@@ -131,7 +140,8 @@ export const otpRateLimiter = rateLimit({
 export const aiRateLimiter = rateLimit({
   ...common,
   windowMs: 60 * 1000,
-  max: 10,
+  max: 15,
+  keyGenerator: userOrIpKey,
   store: redisStore('rl:ai:'),
   message: {
     status: 'error',
@@ -143,7 +153,7 @@ export const aiRateLimiter = rateLimit({
 export const sharedDiagramWriteLimiter = rateLimit({
   ...common,
   windowMs: 60 * 1000,
-  max: 30,
+  max: 45,
   store: redisStore('rl:diagram-share-write:'),
   message: {
     status: 'error',
@@ -151,11 +161,33 @@ export const sharedDiagramWriteLimiter = rateLimit({
   },
 });
 
+/** Lightweight limiter for cursor presence heartbeats (keyed by IP + clientId). */
+export const sharedDiagramPresenceLimiter = rateLimit({
+  ...common,
+  windowMs: 60 * 1000,
+  max: 120,
+  keyGenerator: (req) => {
+    const clientId =
+      typeof (req as any).body?.clientId === 'string'
+        ? (req as any).body.clientId
+        : typeof (req as any).query?.clientId === 'string'
+          ? (req as any).query.clientId
+          : 'anon';
+    return `${req.ip || 'anon'}:${clientId}`;
+  },
+  store: redisStore('rl:diagram-presence:'),
+  message: {
+    status: 'error',
+    message: 'Too many presence updates.',
+  },
+});
+
 // Polling-friendly limiter for job status reads (called frequently by clients).
 export const pollRateLimiter = rateLimit({
   ...common,
   windowMs: 60 * 1000,
-  max: 120, // ~2 req/s per IP
+  max: 180,
+  keyGenerator: userOrIpKey,
   store: redisStore('rl:poll:'),
   message: {
     status: 'error',

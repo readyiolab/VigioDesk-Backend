@@ -764,34 +764,37 @@ export const diagramAiService = {
     // Local graph checks first (no credit) — AI adds semantic issues.
     const localIssues = localAnalyze(validatedPage);
 
-    return withCredit(userId, plan, async () => {
+    return withAiSlot('diagram', userId, 2, async () => {
       try {
-        const first = await provider.complete(
-          [
-            {
-              role: 'system',
-              content: `You analyze architecture diagrams. Return ONLY JSON:
+        return await withCredit(userId, plan, async () => {
+          const first = await provider.complete(
+            [
+              {
+                role: 'system',
+                content: `You analyze architecture diagrams. Return ONLY JSON:
 {"issues":[{"severity":"error"|"warning"|"info","kind":"string","message":"string","nodeIds":["..."],"edgeIds":["..."]}]}
 Detect: broken/dangling edges, disconnected components, duplicates, missing return paths, circular deps, poor naming, overlaps, unclear flows. No markdown.`,
-            },
-            { role: 'user', content: JSON.stringify(validatedPage) },
-          ],
-          { maxTokens: 2048, jsonMode: true, timeoutMs: 60_000 }
-        );
-        let aiIssues: any[] = [];
-        try {
-          const parsed = parseModelJson(first.text) as { issues?: unknown };
-          if (Array.isArray(parsed?.issues)) aiIssues = parsed.issues;
-        } catch {
-          /* keep local only */
-        }
-        const issues = [...localIssues, ...aiIssues].slice(0, 40);
-        logger.info({ userId, count: issues.length }, 'Diagram AI analyze');
-        return { issues };
+              },
+              { role: 'user', content: JSON.stringify(validatedPage) },
+            ],
+            { maxTokens: 2048, jsonMode: true, timeoutMs: 60_000 }
+          );
+          let aiIssues: any[] = [];
+          try {
+            const parsed = parseModelJson(first.text) as { issues?: unknown };
+            if (Array.isArray(parsed?.issues)) aiIssues = parsed.issues;
+          } catch {
+            /* keep local only */
+          }
+          const issues = [...localIssues, ...aiIssues].slice(0, 40);
+          logger.info({ userId, count: issues.length }, 'Diagram AI analyze');
+          return { issues, aiUnavailable: false };
+        });
       } catch (err) {
-        if (err instanceof AppError) throw err;
-        logger.error({ err, userId }, 'Diagram AI analyze failed');
-        return { issues: localIssues };
+        if (err instanceof AppError && err.statusCode < 500) throw err;
+        // Credit was already refunded by withCredit() since the inner call threw.
+        logger.error({ err, userId }, 'Diagram AI analyze failed (refunded credit)');
+        return { issues: localIssues, aiUnavailable: true };
       }
     });
   },
@@ -803,7 +806,8 @@ Detect: broken/dangling edges, disconnected components, duplicates, missing retu
     const provider = getAiProvider();
     const validatedPage = diagramPageSchema.parse(page);
 
-    return withCredit(userId, plan, async () => {
+    return withAiSlot('diagram', userId, 2, () =>
+    withCredit(userId, plan, async () => {
       try {
         const first = await provider.complete(
           [
@@ -833,7 +837,8 @@ Each step should reference real node ids from the page. No markdown.`,
         logger.error({ err, userId }, 'Diagram AI explain failed');
         throw toAiAppError(err);
       }
-    });
+    })
+    );
   },
 
   async explainSelection(
@@ -853,7 +858,8 @@ Each step should reference real node ids from the page. No markdown.`,
       (e) => idSet.has(e.source) || idSet.has(e.target)
     );
 
-    return withCredit(userId, plan, async () => {
+    return withAiSlot('diagram', userId, 2, () =>
+    withCredit(userId, plan, async () => {
       try {
         const first = await provider.complete(
           [
@@ -876,7 +882,8 @@ Each step should reference real node ids from the page. No markdown.`,
         logger.error({ err, userId }, 'Diagram AI explainSelection failed');
         throw toAiAppError(err);
       }
-    });
+    })
+    );
   },
 
   async diffSummary(
@@ -892,7 +899,8 @@ Each step should reference real node ids from the page. No markdown.`,
     }
     const provider = getAiProvider();
 
-    return withCredit(userId, plan, async () => {
+    return withAiSlot('diagram', userId, 2, () =>
+    withCredit(userId, plan, async () => {
       try {
         const first = await provider.complete(
           [
@@ -919,7 +927,8 @@ Each step should reference real node ids from the page. No markdown.`,
         logger.error({ err, userId }, 'Diagram AI diffSummary failed');
         throw toAiAppError(err);
       }
-    });
+    })
+    );
   },
 };
 

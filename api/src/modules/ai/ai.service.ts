@@ -4,7 +4,7 @@ import { readObjectHeadWithSize } from '../../lib/s3';
 import { db } from '../../lib/mysql';
 import { env } from '../../config/env';
 import { logger } from '../../lib/logger';
-import { redis } from '../../lib/redis';
+import { redis, redisHttp } from '../../lib/redis';
 import { AppError } from '../../middleware/errorHandler.middleware';
 import { detectFileCategory } from '../../../../shared/fileType';
 import { PLAN_LIMITS, AI_EXTRACT_QUEUE } from '../../../../shared/constants';
@@ -50,9 +50,21 @@ let aiExtractEvents: QueueEvents | null = null;
 
 function getAiExtractEvents(): QueueEvents {
   if (!aiExtractEvents) {
-    aiExtractEvents = new QueueEvents(AI_EXTRACT_QUEUE, { connection: redis as any });
+    // Dedicated duplicated connection so blocking XREAD never stalls shared redis/BullMQ.
+    aiExtractEvents = new QueueEvents(AI_EXTRACT_QUEUE, {
+      connection: redis.duplicate() as any,
+    });
+    aiExtractEvents.setMaxListeners(0);
+    aiExtractEvents.on('error', (err) => logger.warn({ err }, 'AI extract QueueEvents error'));
   }
   return aiExtractEvents;
+}
+
+export async function closeAiExtractEvents(): Promise<void> {
+  if (!aiExtractEvents) return;
+  const qe = aiExtractEvents;
+  aiExtractEvents = null;
+  await qe.close().catch(() => undefined);
 }
 
 export const aiService = {
@@ -187,14 +199,14 @@ export const aiService = {
 
     const cacheKey = `${AI_TEXT_CACHE_PREFIX}${fileKey}`;
     try {
-      const cached = await redis.get(cacheKey);
+      const cached = await redisHttp.get(cacheKey);
       // Ignore near-empty cache entries (bad extracts that made the model say "document missing")
       if (cached && cached.replace(/\s+/g, '').length >= 20) {
         logger.info({ fileKey, chars: cached.length }, 'AI text cache hit');
         return cached;
       }
       if (cached) {
-        await redis.del(cacheKey).catch(() => undefined);
+        await redisHttp.del(cacheKey).catch(() => undefined);
       }
     } catch (err) {
       logger.warn({ err }, 'AI text cache read failed — extracting fresh');
@@ -232,7 +244,7 @@ export const aiService = {
         if (state === 'completed') {
           const result = bullJob.returnvalue as { text?: string } | undefined;
           if (result?.text) return result.text;
-          const cachedDone = await redis.get(cacheKey).catch(() => null);
+          const cachedDone = await redisHttp.get(cacheKey).catch(() => null);
           if (cachedDone) return cachedDone;
         }
         try {
@@ -247,10 +259,12 @@ export const aiService = {
       }
 
       const deadline = Date.now() + AI_EXTRACT_WAIT_MS;
+      let delayMs = 500;
       while (Date.now() < deadline) {
-        const cached = await redis.get(cacheKey).catch(() => null);
+        const cached = await redisHttp.get(cacheKey).catch(() => null);
         if (cached) return cached;
-        await new Promise((r) => setTimeout(r, 500));
+        await new Promise((r) => setTimeout(r, delayMs));
+        delayMs = Math.min(4000, Math.round(delayMs * 1.5));
       }
       throw new AppError('Document text extraction timed out. Please try again.', 504);
     } catch (err) {

@@ -5,7 +5,7 @@
  * - Dedicated WebReports worker
  *
  * Pool budget example (single MySQL, max_connections >= 200):
- *   API × 2 × DB_CONNECTION_LIMIT(15) + worker(15) + webreports(5) ≈ 50
+ *   API × 2 × DB_CONNECTION_LIMIT(15) + worker_own(8) + worker_api_db(8) + webreports(5) ≈ 51
  */
 module.exports = {
   apps: [
@@ -34,14 +34,20 @@ module.exports = {
       env: {
         NODE_ENV: "production",
         RUN_PRODUCT_WORKERS: "true",
-        DB_CONNECTION_LIMIT: "15",
+        // Worker opens both its own pool and the imported API db pool (2 × 8 = 16 total).
+        DB_CONNECTION_LIMIT: "8",
         DB_QUEUE_LIMIT: "200",
-        // Concurrency caps — tune per host RAM/CPU
+        // Isolated queue concurrency caps — tune per host RAM/CPU
         LETTER_GENERATE_CONCURRENCY: "2",
         LETTER_SEND_CONCURRENCY: "1",
         SIGN_FINALIZE_CONCURRENCY: "2",
         HEAVY_QUEUE_CONCURRENCY: "2",
-        LIGHT_QUEUE_CONCURRENCY: "10",
+        PDF_CPU_CONCURRENCY: "3",
+        OCR_QUEUE_CONCURRENCY: "2",
+        OCR_PAGE_CONCURRENCY: "2",
+        OFFICE_QUEUE_CONCURRENCY: "2",
+        BROWSER_QUEUE_CONCURRENCY: "2",
+        LIGHT_QUEUE_CONCURRENCY: "12",
       },
     },
     {

@@ -75,6 +75,44 @@ async function scanInputs(jobId: string, inputFiles: string[]): Promise<void> {
   if (firstError) throw firstError;
 }
 
+/**
+ * Safety-net DB update called from worker.on('failed') when a job fails due to
+ * stalled recovery (maxStalledCount) and never enters jobRouter's catch block.
+ */
+export async function markJobFailedSafely(
+  job: Job<JobPayload> | undefined,
+  err: Error
+): Promise<void> {
+  if (!job?.data?.jobId) return;
+  const maxAttempts = job.opts.attempts ?? 1;
+  const isStalled = /stalled/i.test(err?.message || '');
+  if (!isStalled && job.attemptsMade < maxAttempts) return;
+
+  const { jobId, inputFiles, organizationId, storageBindingId } = job.data;
+  const errorMsg = (err?.message || 'Job failed after retries').slice(0, 1000);
+  try {
+    await db.execute(
+      `UPDATE tbl_job
+          SET status = 'FAILED', errorMessage = ?, completedAt = ?
+        WHERE id = ? AND status IN ('QUEUED', 'PROCESSING')`,
+      [errorMsg, new Date(), jobId]
+    );
+  } catch (dbErr) {
+    logger.error({ jobId, dbErr }, 'Safety-net failed to mark job FAILED');
+  }
+  if (Array.isArray(inputFiles) && inputFiles.length) {
+    await jobStorageContext
+      .run(
+        {
+          organizationId: organizationId ?? null,
+          storageBindingId: storageBindingId ?? null,
+        },
+        () => deleteFromS3(inputFiles)
+      )
+      .catch(() => undefined);
+  }
+}
+
 export async function jobRouter(job: Job<JobPayload>): Promise<void> {
   const { jobId, tool, inputFiles, options, organizationId, storageBindingId } = job.data;
 
@@ -87,10 +125,20 @@ export async function jobRouter(job: Job<JobPayload>): Promise<void> {
     logger.info({ jobId, tool, organizationId, storageBindingId }, 'Worker: Starting processing job');
 
     try {
-      await db.execute('UPDATE tbl_job SET status = "PROCESSING" WHERE id = ?', [jobId]);
+      await db.execute(
+        `UPDATE tbl_job
+            SET status = 'PROCESSING',
+                startedAt = COALESCE(startedAt, ?)
+          WHERE id = ?`,
+        [new Date(), jobId]
+      );
     } catch (dbErr) {
       logger.error({ jobId, dbErr }, 'Failed to update job status to PROCESSING in DB');
     }
+
+    const onProgress = async (pct: number) => {
+      await job.updateProgress(Math.max(0, Math.min(94, Math.round(pct)))).catch(() => undefined);
+    };
 
     try {
       await job.updateProgress(5);
@@ -101,19 +149,19 @@ export async function jobRouter(job: Job<JobPayload>): Promise<void> {
 
       switch (tool) {
         case 'merge':
-          result = await mergeProcessor(jobId, inputFiles, options);
+          result = await mergeProcessor(jobId, inputFiles, options, onProgress);
           break;
         case 'split':
           result = await splitProcessor(jobId, inputFiles, options as any);
           break;
         case 'compress':
-          result = await compressProcessor(jobId, inputFiles, options as any);
+          result = await compressProcessor(jobId, inputFiles, options as any, onProgress);
           break;
         case 'jpgToPdf':
           result = await jpgToPdfProcessor(jobId, inputFiles, options);
           break;
         case 'pdfToJpg':
-          result = await pdfToJpgProcessor(jobId, inputFiles, options);
+          result = await pdfToJpgProcessor(jobId, inputFiles, options, onProgress);
           break;
         case 'rotate':
           result = await rotateProcessor(jobId, inputFiles, options as any);
@@ -134,7 +182,7 @@ export async function jobRouter(job: Job<JobPayload>): Promise<void> {
           result = await officeConvertProcessor(jobId, inputFiles, options as any);
           break;
         case 'ocr':
-          result = await ocrProcessor(jobId, inputFiles, options as any);
+          result = await ocrProcessor(jobId, inputFiles, options as any, onProgress);
           break;
         case 'organize':
           result = await organizeProcessor(jobId, inputFiles, options as any);
@@ -158,7 +206,7 @@ export async function jobRouter(job: Job<JobPayload>): Promise<void> {
           result = await compareProcessor(jobId, inputFiles, options as any);
           break;
         case 'htmlToPdf':
-          result = await htmlToPdfProcessor(jobId, inputFiles, options as any);
+          result = await htmlToPdfProcessor(jobId, inputFiles, options as any, onProgress);
           break;
         case 'pdfa':
           result = await pdfaProcessor(jobId, inputFiles, options as any);

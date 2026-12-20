@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import crypto from 'crypto';
-import { redis } from './redis';
+import { redisHttp } from './redis';
 import { env } from '../config/env';
 
 export const ADMIN_JWT_AUDIENCE = 'platform-admin';
@@ -63,11 +63,11 @@ export function verifyToken(
 export async function revokeToken(jti: string, exp: number): Promise<void> {
   const ttl = exp - Math.floor(Date.now() / 1000);
   if (ttl > 0) {
-    await redis.set(`${DENYLIST_PREFIX}${jti}`, '1', 'EX', ttl);
+    await redisHttp.set(`${DENYLIST_PREFIX}${jti}`, '1', 'EX', ttl);
   }
 }
 
 export async function isTokenRevoked(jti: string): Promise<boolean> {
-  const hit = await redis.get(`${DENYLIST_PREFIX}${jti}`);
+  const hit = await redisHttp.get(`${DENYLIST_PREFIX}${jti}`);
   return hit !== null;
 }

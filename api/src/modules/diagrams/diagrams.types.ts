@@ -266,6 +266,7 @@ export const updateDiagramSchema = z.object({
       folderId: z.string().nullable().optional(),
       content: diagramDocumentSchema.optional(),
       thumbnailPngKey: z.string().max(512).nullable().optional(),
+      forceVersion: z.boolean().optional(),
     })
     .refine(
       (b) =>
@@ -354,6 +355,7 @@ export const sharedUpdateSchema = z.object({
     .object({
       content: diagramDocumentSchema,
       title: z.string().min(1).max(255).optional(),
+      forceVersion: z.boolean().optional(),
     })
     .refine((b) => contentSizeOk(b.content), {
       message: 'Diagram content is too large (max ~2MB)',

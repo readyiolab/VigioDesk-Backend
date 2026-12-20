@@ -9,7 +9,8 @@ import { CompressOptions } from '../../../shared/types';
 export async function compressProcessor(
   jobId: string,
   inputFileKeys: string[],
-  options: CompressOptions
+  options: CompressOptions,
+  onProgress?: (pct: number) => Promise<void> | void
 ): Promise<{ outputFileKey: string }> {
   logger.info({ jobId }, 'Starting Compress PDF processing');
 
@@ -50,18 +51,20 @@ export async function compressProcessor(
       localInputPath,
     ];
 
-    // 3. Execute Ghostscript
+    // 3. Execute Ghostscript (generous timeout for large PDFs)
+    await onProgress?.(35);
     try {
-      await executeBinary(gsBinary, args);
+      await executeBinary(gsBinary, args, { timeout: 180_000 });
     } catch (gsErr: any) {
       // Check if gs failed because it was not found, fallback to 'gs' on windows
       if (process.platform === 'win32' && gsErr.message.includes('ENOENT')) {
         logger.warn('gswin64c not found, trying fallback to gs');
-        await executeBinary('gs', args);
+        await executeBinary('gs', args, { timeout: 180_000 });
       } else {
         throw gsErr;
       }
     }
+    await onProgress?.(85);
 
     // 4. Verify output file exists and is not empty
     if (!fs.existsSync(compressedLocalPath) || fs.statSync(compressedLocalPath).size === 0) {

@@ -4,8 +4,10 @@ import { redis } from '../lib/redis';
 import { logger } from '../lib/logger';
 import { db } from '../lib/mysql';
 import { deleteFromS3 } from '../storage/s3';
+import { jobStorageContext } from '../storage/context';
 import { env } from '../config/env';
-import { MAINTENANCE_QUEUE } from '../../../shared/constants';
+import { MAINTENANCE_QUEUE, PDF_JOB_QUEUES, routeToolToQueue } from '../../../shared/constants';
+import type { ToolName } from '../../../shared/types';
 
 import { runByocHealthSweep } from './byocHealth';
 
@@ -44,9 +46,16 @@ async function cleanupExpired(): Promise<void> {
     byBinding.set(bid, list);
   }
 
-  // deleteFromS3 uses ALS binding when set; fall back to key-prefix grouping via null ALS
-  for (const [, keys] of byBinding) {
-    await deleteFromS3(keys);
+  for (const [bindingId, keys] of byBinding) {
+    if (!keys.length) continue;
+    await jobStorageContext
+      .run(
+        { organizationId: null, storageBindingId: bindingId },
+        () => deleteFromS3(keys)
+      )
+      .catch((err) =>
+        logger.warn({ err, bindingId, count: keys.length }, 'Maintenance: storage delete failed')
+      );
   }
 
   const ids = expired.map((j: any) => j.id as string);
@@ -61,19 +70,55 @@ async function cleanupExpired(): Promise<void> {
 }
 
 /**
- * Fails jobs left in PROCESSING far longer than any job should take — the
- * signature of a worker that crashed mid-job without BullMQ recovering it.
+ * Fails jobs left in PROCESSING far longer than any job should take (measured
+ * from startedAt when present so queued jobs are never killed right after
+ * starting), and reaps orphaned QUEUED rows whose BullMQ job disappeared.
  */
 async function reapStalledJobs(): Promise<void> {
   const cutoff = new Date(Date.now() - env.STALE_JOB_MINUTES * 60 * 1000);
   const res = await db.execute(
     `UPDATE tbl_job
         SET status = 'FAILED', errorMessage = 'Processing stalled and was terminated', completedAt = ?
-      WHERE status = 'PROCESSING' AND createdAt < ?`,
+      WHERE status = 'PROCESSING' AND COALESCE(startedAt, createdAt) < ?`,
     [new Date(), cutoff]
   );
   if (res.affectedRows > 0) {
     logger.warn({ count: res.affectedRows }, 'Maintenance: reaped stalled PROCESSING jobs');
+  }
+
+  // Reap orphaned QUEUED rows older than 2x stale window whose BullMQ job is missing.
+  const orphanCutoff = new Date(Date.now() - env.STALE_JOB_MINUTES * 2 * 60 * 1000);
+  const queuedRows = await db.queryAll<any>(
+    `SELECT id, tool FROM tbl_job
+      WHERE status = 'QUEUED' AND createdAt < ?
+      LIMIT 200`,
+    [orphanCutoff]
+  );
+  if (!queuedRows.length) return;
+
+  const queues = new Map(
+    PDF_JOB_QUEUES.map((name) => [name, new Queue(name, { connection: redis as any })])
+  );
+  try {
+    const missingIds: string[] = [];
+    for (const row of queuedRows) {
+      const qName = routeToolToQueue(row.tool as ToolName);
+      const q = queues.get(qName);
+      const existing = q ? await q.getJob(String(row.id)).catch(() => null) : null;
+      if (!existing) missingIds.push(String(row.id));
+    }
+    if (missingIds.length) {
+      const placeholders = missingIds.map(() => '?').join(',');
+      await db.execute(
+        `UPDATE tbl_job
+            SET status = 'FAILED', errorMessage = 'Job lost from queue. Please retry.', completedAt = ?
+          WHERE status = 'QUEUED' AND id IN (${placeholders})`,
+        [new Date(), ...missingIds]
+      );
+      logger.warn({ count: missingIds.length }, 'Maintenance: reaped orphaned QUEUED jobs');
+    }
+  } finally {
+    await Promise.all([...queues.values()].map((q) => q.close().catch(() => undefined)));
   }
 }
 
@@ -132,7 +177,11 @@ async function expireSignDocuments(): Promise<void> {
  */
 async function purgeExpiredLetterPdfs(): Promise<void> {
   const orgs = await db.queryAll(
-    `SELECT id, letterRetentionDays FROM tbl_organization WHERE status = 'ACTIVE'`
+    `SELECT o.id, o.letterRetentionDays,
+            s.activeBindingId, s.provider AS storageProvider
+       FROM tbl_organization o
+       LEFT JOIN tbl_org_storage_config s ON s.organizationId = o.id
+      WHERE o.status = 'ACTIVE'`
   );
   let purged = 0;
   for (const org of orgs as any[]) {
@@ -150,8 +199,15 @@ async function purgeExpiredLetterPdfs(): Promise<void> {
     );
     if (!rows.length) continue;
     const keys = (rows as any[]).map((r) => r.pdfKey as string).filter(Boolean);
+    const storageBindingId =
+      org.storageProvider && org.storageProvider !== 'PLATFORM' && org.activeBindingId
+        ? String(org.activeBindingId)
+        : null;
     try {
-      await deleteFromS3(keys);
+      await jobStorageContext.run(
+        { organizationId: String(org.id), storageBindingId },
+        () => deleteFromS3(keys)
+      );
     } catch (err) {
       logger.warn({ err, organizationId: org.id }, 'Letter retention: storage delete failed');
     }

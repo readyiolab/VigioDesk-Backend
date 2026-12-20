@@ -1,4 +1,14 @@
-import { heavyQueue, lightQueue, deadQueue, signFinalizeQueue, maintenanceQueue } from './queue';
+import {
+  heavyQueue,
+  lightQueue,
+  ocrQueue,
+  officeQueue,
+  browserQueue,
+  pdfCpuQueue,
+  deadQueue,
+  signFinalizeQueue,
+  maintenanceQueue,
+} from './queue';
 import { webreportsQueue } from './webreportsQueue';
 import {
   letterGenerateQueue,
@@ -30,6 +40,10 @@ export async function processStuckJobAlerts(): Promise<void> {
   const queues = [
     ['heavy', heavyQueue],
     ['light', lightQueue],
+    ['ocr', ocrQueue],
+    ['office', officeQueue],
+    ['browser', browserQueue],
+    ['pdf-cpu', pdfCpuQueue],
     ['sign-finalize', signFinalizeQueue],
     ['webreports', webreportsQueue],
     ['letter-generate', letterGenerateQueue],

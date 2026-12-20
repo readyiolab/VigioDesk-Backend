@@ -1,4 +1,4 @@
-import { redis } from './redis';
+import { redisHttp } from './redis';
 import { detectFileCategory } from '../../../shared/fileType';
 import { readObjectHeadWithSize } from './s3';
 
@@ -35,23 +35,23 @@ export async function probeObjects(
 ): Promise<ProbeResult[]> {
   return mapPool(keys, 4, async (objectKey) => {
     const cacheKey = key(bindingId, objectKey);
-    const cached = await redis.get(cacheKey);
-    if (cached) {
-      try {
+    try {
+      const cached = await redisHttp.get(cacheKey);
+      if (cached) {
         return JSON.parse(cached) as ProbeResult;
-      } catch {
-        /* fall through */
       }
+    } catch {
+      /* fail-open to storage probe */
     }
 
     const probe = await readObjectHeadWithSize(objectKey, 1024, bindingId);
     const category = detectFileCategory(probe.bytes);
     const result: ProbeResult = { size: probe.size, category };
-    await redis.set(cacheKey, JSON.stringify(result), 'EX', TTL_SECONDS).catch(() => undefined);
+    await redisHttp.set(cacheKey, JSON.stringify(result), 'EX', TTL_SECONDS).catch(() => undefined);
     return result;
   });
 }
 
 export async function invalidateObjectProbe(bindingId: string | null, objectKey: string): Promise<void> {
-  await redis.del(key(bindingId, objectKey)).catch(() => undefined);
+  await redisHttp.del(key(bindingId, objectKey)).catch(() => undefined);
 }

@@ -35,10 +35,13 @@ const CACHE_TTL_MS = 5 * 60 * 1000;
 export const STORAGE_CACHE_CHANNEL = 'byoc:storage-cache-invalidate';
 const CACHE_CHANNEL = STORAGE_CACHE_CHANNEL;
 let cacheSubStarted = false;
+let cacheSubClient: { quit: () => Promise<unknown> } | null = null;
+let cachedPlatformProvider: StorageProvider | null = null;
 
 export type StorageAccessMode = 'readwrite' | 'recipient_read';
 
 function platformProvider(): StorageProvider {
+  if (cachedPlatformProvider) return cachedPlatformProvider;
   const client = createS3Client({
     region: env.DO_SPACES_REGION,
     endpoint: env.DO_SPACES_ENDPOINT,
@@ -46,7 +49,8 @@ function platformProvider(): StorageProvider {
     secretAccessKey: env.DO_SPACES_SECRET,
     forcePathStyle: false,
   });
-  return new S3CompatibleStorageProvider('PLATFORM', env.DO_SPACES_BUCKET, client);
+  cachedPlatformProvider = new S3CompatibleStorageProvider('PLATFORM', env.DO_SPACES_BUCKET, client);
+  return cachedPlatformProvider;
 }
 
 export async function buildStorageProvider(opts: {
@@ -169,6 +173,7 @@ export function startStorageCacheInvalidationSubscriber(): void {
   cacheSubStarted = true;
   try {
     const sub = redis.duplicate();
+    cacheSubClient = sub;
     void sub.subscribe(CACHE_CHANNEL);
     sub.on('message', (_ch, message) => {
       try {
@@ -192,6 +197,14 @@ export function startStorageCacheInvalidationSubscriber(): void {
   } catch (err) {
     logger.warn({ err }, 'BYOC storage cache pub/sub unavailable');
   }
+}
+
+export async function stopStorageCacheInvalidationSubscriber(): Promise<void> {
+  if (!cacheSubClient) return;
+  const client = cacheSubClient;
+  cacheSubClient = null;
+  cacheSubStarted = false;
+  await client.quit().catch(() => undefined);
 }
 
 export async function getOrganizationIdForUser(userId: string): Promise<string | null> {

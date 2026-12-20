@@ -19,8 +19,9 @@ import {
 import { isOwnedUploadKey } from '../../lib/objectKeyOwnership';
 import { logger } from '../../lib/logger';
 import { probeObjects } from '../../lib/objectProbeCache';
-import { invalidateUser } from '../../lib/userCache';
 import crypto from 'crypto';
+
+const DETECT_FORM_MAX_BYTES = 15 * 1024 * 1024;
 
 export type CreateJobContext = {
   plan?: 'FREE' | 'PRO' | 'ENTERPRISE';
@@ -269,12 +270,18 @@ export const jobsService = {
         },
         'jobs.create'
       );
-      void invalidateUser(userId);
     } catch (err) {
       await db
         .execute(
           'UPDATE tbl_user SET dailyOpsUsed = GREATEST(dailyOpsUsed - 1, 0) WHERE id = ?',
           [userId]
+        )
+        .catch(() => undefined);
+      // Never leave an orphaned QUEUED row behind when enqueueing fails.
+      await db
+        .execute(
+          `UPDATE tbl_job SET status = 'FAILED', errorMessage = ?, completedAt = ? WHERE id = ?`,
+          ['Failed to queue job. Please try again.', new Date(), jobId]
         )
         .catch(() => undefined);
       throw err;
@@ -394,6 +401,22 @@ export const jobsService = {
     }
 
     const { PDFDocument } = await import('pdf-lib');
+
+    // Guard API RAM before downloading/parsing full PDF synchronously.
+    let fileSize = 0;
+    try {
+      const [probe] = await probeObjects([fileKey], storageBindingId);
+      fileSize = probe?.size ?? 0;
+    } catch (err) {
+      await reportRuntimeStorageFailure(organizationId, err);
+      throw new AppError('Uploaded file could not be found. Please re-upload.', 400);
+    }
+    if (fileSize > DETECT_FORM_MAX_BYTES) {
+      throw new AppError(
+        `Form field detection is limited to ${Math.floor(DETECT_FORM_MAX_BYTES / (1024 * 1024))}MB PDFs. Please compress the file first.`,
+        400
+      );
+    }
 
     let bytes: Buffer;
     try {

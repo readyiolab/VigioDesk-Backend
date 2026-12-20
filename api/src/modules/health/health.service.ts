@@ -1,9 +1,13 @@
 import { db } from '../../lib/mysql';
-import { redis } from '../../lib/redis';
+import { redisHttp } from '../../lib/redis';
 import { getMetricsSnapshot, renderPrometheus } from '../../lib/metrics';
 import {
   heavyQueue,
   lightQueue,
+  ocrQueue,
+  officeQueue,
+  browserQueue,
+  pdfCpuQueue,
   signFinalizeQueue,
   maintenanceQueue,
   deadQueue,
@@ -43,7 +47,7 @@ export const healthService = {
 
     try {
       const t0 = Date.now();
-      await redis.ping();
+      await redisHttp.ping();
       redisPingMs = Date.now() - t0;
     } catch {
       redisStatus = 'DOWN';
@@ -74,6 +78,10 @@ export const healthService = {
     const [
       heavy,
       light,
+      ocr,
+      office,
+      browser,
+      pdfCpu,
       signFinalize,
       maintenance,
       dead,
@@ -82,6 +90,10 @@ export const healthService = {
     ] = await Promise.all([
       queueDepth(heavyQueue),
       queueDepth(lightQueue),
+      queueDepth(ocrQueue),
+      queueDepth(officeQueue),
+      queueDepth(browserQueue),
+      queueDepth(pdfCpuQueue),
       queueDepth(signFinalizeQueue),
       queueDepth(maintenanceQueue),
       queueDepth(deadQueue),
@@ -92,7 +104,7 @@ export const healthService = {
     let redisPingMs = -1;
     try {
       const t0 = Date.now();
-      await redis.ping();
+      await redisHttp.ping();
       redisPingMs = Date.now() - t0;
     } catch {
       redisPingMs = -1;
@@ -102,6 +114,10 @@ export const healthService = {
     const extra = {
       queue_heavy: heavy,
       queue_light: light,
+      queue_ocr: ocr,
+      queue_office: office,
+      queue_browser: browser,
+      queue_pdf_cpu: pdfCpu,
       queue_sign_finalize: signFinalize,
       queue_maintenance: maintenance,
       queue_dead: dead,

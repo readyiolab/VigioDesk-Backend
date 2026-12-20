@@ -11,7 +11,8 @@ import { PdfToJpgOptions } from '../../../shared/types';
 export async function pdfToJpgProcessor(
   jobId: string,
   inputFileKeys: string[],
-  options: PdfToJpgOptions
+  options: PdfToJpgOptions,
+  onProgress?: (pct: number) => Promise<void> | void
 ): Promise<{ outputFileKey: string }> {
   logger.info({ jobId }, 'Starting PDF to JPG processing');
 
@@ -41,8 +42,9 @@ export async function pdfToJpgProcessor(
       outputPrefix,
     ];
 
-    // 2. Run pdftoppm
-    await executeBinary(resolvePdftoppm(), args);
+    // 2. Run pdftoppm with a generous timeout for multi-page PDFs
+    await executeBinary(resolvePdftoppm(), args, { timeout: 180_000 });
+    await onProgress?.(65);
 
     // 3. Find all generated JPG files
     const dirFiles = fs.readdirSync(tempDir);
@@ -73,7 +75,8 @@ export async function pdfToJpgProcessor(
       // Create ZIP
       zipLocalPath = path.join(tempDir, `images_${crypto.randomUUID()}.zip`);
       const outputStream = fs.createWriteStream(zipLocalPath);
-      const archive = archiver('zip', { zlib: { level: 9 } });
+      // JPEGs are already compressed; zlib level 0 avoids burning CPU for ~0% savings.
+      const archive = archiver('zip', { zlib: { level: 0 } });
 
       const archivePromise = new Promise<void>((resolve, reject) => {
         outputStream.on('close', resolve);

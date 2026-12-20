@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { db } from '../lib/mysql';
-import { redis } from '../lib/redis';
+import { redisHttp } from '../lib/redis';
 import { AppError } from './errorHandler.middleware';
 
 export type OrgRole = 'OWNER' | 'ADMIN' | 'HR_MANAGER' | 'VIEWER';
@@ -30,9 +30,9 @@ declare global {
 export async function invalidateOrgContext(userId: string, orgId?: string): Promise<void> {
   try {
     if (orgId) {
-      await redis.del(`org:ctx:${userId}:${orgId}`);
+      await redisHttp.del(`org:ctx:${userId}:${orgId}`);
     }
-    await redis.del(`org:ctx:${userId}:default`);
+    await redisHttp.del(`org:ctx:${userId}:default`);
   } catch {
     // redis optional
   }
@@ -58,13 +58,13 @@ export async function resolveOrgContext(req: Request): Promise<OrgContext> {
     (req.params.orgId as string | undefined);
   const bodyOrg = typeof req.body?.organizationId === 'string' ? req.body.organizationId : undefined;
   const queryOrg =
-    typeof req.query?.organizationId === 'string' ? req.query.queryOrgId || req.query.organizationId : undefined;
+    typeof req.query?.organizationId === 'string' ? req.query.organizationId : undefined;
 
   const requestedOrgId = headerOrg || paramOrg || bodyOrg || queryOrg || null;
   const cacheKey = `org:ctx:${req.user.id}:${requestedOrgId || 'default'}`;
 
   try {
-    const cached = await redis.get(cacheKey);
+    const cached = await redisHttp.get(cacheKey);
     if (cached) {
       return JSON.parse(cached) as OrgContext;
     }
@@ -72,45 +72,48 @@ export async function resolveOrgContext(req: Request): Promise<OrgContext> {
     // fallback to DB if redis down
   }
 
-  let membership: any;
+  let row: any;
   if (requestedOrgId) {
-    membership = await db.select(
-      'tbl_org_user',
-      '*',
-      'organizationId = ? AND userId = ? AND status = ?',
-      [requestedOrgId, req.user.id, 'ACTIVE']
+    row = await db.query<any>(
+      `SELECT m.id AS membershipId, m.organizationId, m.role,
+              o.name AS orgName, o.status AS orgStatus
+         FROM tbl_org_user m
+         JOIN tbl_organization o ON o.id = m.organizationId
+        WHERE m.organizationId = ? AND m.userId = ? AND m.status = 'ACTIVE'
+        LIMIT 1`,
+      [requestedOrgId, req.user.id]
     );
-    if (!membership) {
+    if (!row) {
       throw new AppError('You do not have access to this organization.', 403);
     }
   } else {
-    membership = await db.select(
-      'tbl_org_user',
-      '*',
-      'userId = ? AND status = ?',
-      [req.user.id, 'ACTIVE']
+    row = await db.query<any>(
+      `SELECT m.id AS membershipId, m.organizationId, m.role,
+              o.name AS orgName, o.status AS orgStatus
+         FROM tbl_org_user m
+         JOIN tbl_organization o ON o.id = m.organizationId
+        WHERE m.userId = ? AND m.status = 'ACTIVE'
+        LIMIT 1`,
+      [req.user.id]
     );
-  }
-  if (!membership) {
-    throw new AppError('No organization membership found. Create or join an organization first.', 404);
+    if (!row) {
+      throw new AppError('No organization membership found. Create or join an organization first.', 404);
+    }
   }
 
-  const org = await db.select('tbl_organization', 'id, name, status', 'id = ?', [
-    membership.organizationId,
-  ]);
-  if (!org || org.status !== 'ACTIVE') {
+  if (row.orgStatus !== 'ACTIVE') {
     throw new AppError('Organization is not active', 403);
   }
 
   const result: OrgContext = {
-    organizationId: membership.organizationId,
-    role: membership.role as OrgRole,
-    membershipId: membership.id,
-    orgName: org.name,
+    organizationId: row.organizationId,
+    role: row.role as OrgRole,
+    membershipId: row.membershipId,
+    orgName: row.orgName,
   };
 
   try {
-    await redis.set(cacheKey, JSON.stringify(result), 'EX', 300);
+    await redisHttp.set(cacheKey, JSON.stringify(result), 'EX', 300);
   } catch {
     // ignore cache write failures
   }

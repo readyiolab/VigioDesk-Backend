@@ -1,7 +1,7 @@
 import { Worker } from 'bullmq';
 import { redis } from '../lib/redis';
 import { LIGHT_JOBS_QUEUE } from '../../../shared/constants';
-import { jobRouter } from './jobRouter';
+import { jobRouter, markJobFailedSafely } from './jobRouter';
 import { logger } from '../lib/logger';
 
 export const startLightWorker = () => {
@@ -23,6 +23,7 @@ export const startLightWorker = () => {
 
   worker.on('failed', (job, err) => {
     logger.error({ jobId: job?.id, name: job?.name, err }, 'Light worker: job failed');
+    void markJobFailedSafely(job, err);
   });
 
   logger.info('Light jobs worker listener initialized');

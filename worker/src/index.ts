@@ -1,7 +1,14 @@
 import express from 'express';
 import { env } from './config/env';
 import { logger } from './lib/logger';
-import { startHeavyWorker } from './queue/heavyQueue.worker';
+import {
+  startHeavyWorker,
+  startPdfCpuWorker,
+  startOcrWorker,
+  startOfficeWorker,
+  startBrowserWorker,
+} from './queue/heavyQueue.worker';
+import { closeHtmlToPdfBrowser } from './processors/htmlToPdf.processor';
 import { startLightWorker } from './queue/lightQueue.worker';
 import { startMaintenanceWorker } from './queue/maintenance.worker';
 import {
@@ -27,6 +34,10 @@ process.on('uncaughtException', (err) => {
 });
 
 let heavyWorker: any;
+let pdfCpuWorker: any;
+let ocrWorker: any;
+let officeWorker: any;
+let browserWorker: any;
 let lightWorker: any;
 let maintenanceWorker: any;
 let letterZipWorker: any;
@@ -81,20 +92,21 @@ const gracefulShutdown = async () => {
     });
   }
 
-  if (heavyWorker) {
-    await heavyWorker.close();
-    logger.info('Heavy worker closed.');
+  for (const [label, w] of [
+    ['Heavy worker', heavyWorker],
+    ['PDF CPU worker', pdfCpuWorker],
+    ['OCR worker', ocrWorker],
+    ['Office worker', officeWorker],
+    ['Browser PDF worker', browserWorker],
+    ['Light worker', lightWorker],
+    ['Maintenance worker', maintenanceWorker],
+  ] as const) {
+    if (w) {
+      await w.close();
+      logger.info(`${label} closed.`);
+    }
   }
-  
-  if (lightWorker) {
-    await lightWorker.close();
-    logger.info('Light worker closed.');
-  }
-
-  if (maintenanceWorker) {
-    await maintenanceWorker.close();
-    logger.info('Maintenance worker closed.');
-  }
+  await closeHtmlToPdfBrowser().catch(() => undefined);
 
   await stopAuxWorkers();
   logger.info('Aux workers closed.');
@@ -135,8 +147,12 @@ async function bootstrap() {
     // Cross-process BYOC provider cache invalidation (API ↔ worker)
     startWorkerStorageCacheSubscriber();
 
-    // 2. Start BullMQ workers
+    // 2. Start BullMQ workers (isolated queues so slow jobs never starve fast ones)
     heavyWorker = startHeavyWorker();
+    pdfCpuWorker = startPdfCpuWorker();
+    ocrWorker = startOcrWorker();
+    officeWorker = startOfficeWorker();
+    browserWorker = startBrowserWorker();
     lightWorker = startLightWorker();
     maintenanceWorker = await startMaintenanceWorker();
     letterZipWorker = startLetterZipWorker();

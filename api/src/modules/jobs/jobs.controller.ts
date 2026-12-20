@@ -123,6 +123,7 @@ export const jobsController = {
     });
 
     const send = (event: string, data: unknown) => {
+      if (res.writableEnded || res.destroyed) return;
       res.write(`event: ${event}\n`);
       res.write(`data: ${JSON.stringify(data)}\n\n`);
     };
@@ -130,23 +131,37 @@ export const jobsController = {
     // Emit current state immediately.
     send('status', { status: job.status, progress: statusToProgress(job.status) });
 
-    // If the job is already terminal, finish right away.
+    // If the job is already terminal, finish right away (include outputFile/expiresAt
+    // so clients don't need an extra GET /jobs/:jobId round-trip).
     if (job.status === 'COMPLETED' || job.status === 'FAILED') {
-      send('done', { status: job.status, errorMessage: job.errorMessage ?? null });
+      send('done', {
+        status: job.status,
+        errorMessage: job.errorMessage ?? null,
+        outputFile: job.outputFile ?? null,
+        expiresAt: job.expiresAt ?? null,
+      });
       res.end();
       return;
     }
 
     let unsubscribe = () => {};
+    let closed = false;
     const finish = async (status: 'COMPLETED' | 'FAILED') => {
+      if (closed) return;
+      closed = true;
       try {
         const fresh = await jobsService.getJobById(jobId, userId);
-        send('done', { status, errorMessage: fresh.errorMessage ?? null });
+        send('done', {
+          status,
+          errorMessage: fresh.errorMessage ?? null,
+          outputFile: fresh.outputFile ?? null,
+          expiresAt: fresh.expiresAt ?? null,
+        });
       } catch {
-        send('done', { status, errorMessage: null });
+        send('done', { status, errorMessage: null, outputFile: null, expiresAt: null });
       }
       cleanup();
-      res.end();
+      if (!res.writableEnded && !res.destroyed) res.end();
     };
 
     unsubscribe = subscribeJob(jobId, {
@@ -156,15 +171,18 @@ export const jobsController = {
     });
 
     // Heartbeat so proxies keep the connection open.
-    const heartbeat = setInterval(() => res.write(':ping\n\n'), 25000);
+    const heartbeat = setInterval(() => {
+      if (!res.writableEnded && !res.destroyed) res.write(':ping\n\n');
+    }, 25000);
     // Safety cap: never hold a stream open indefinitely.
     const maxLife = setTimeout(() => {
       send('timeout', {});
       cleanup();
-      res.end();
+      if (!res.writableEnded && !res.destroyed) res.end();
     }, 10 * 60 * 1000);
 
     function cleanup() {
+      closed = true;
       clearInterval(heartbeat);
       clearTimeout(maxLife);
       unsubscribe();

@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { validate } from '../../middleware/validate.middleware';
-import { sharedDiagramWriteLimiter } from '../../middleware/rateLimit.middleware';
+import {
+  sharedDiagramWriteLimiter,
+  sharedDiagramPresenceLimiter,
+} from '../../middleware/rateLimit.middleware';
 import { diagramsController } from './diagrams.controller';
 import {
   sharedTokenSchema,
@@ -28,12 +31,13 @@ router.patch(
 );
 router.get(
   '/:token/presence',
+  sharedDiagramPresenceLimiter,
   validate(sharedTokenSchema as any),
   diagramsController.presenceList
 );
 router.post(
   '/:token/presence',
-  sharedDiagramWriteLimiter,
+  sharedDiagramPresenceLimiter,
   validate(sharedPresenceSchema as any),
   diagramsController.presenceHeartbeat
 );

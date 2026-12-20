@@ -7,15 +7,15 @@ import { metricsRecordDbAcquire, metricsRecordSlowQuery } from './metrics';
 
 const SLOW_QUERY_MS = 200;
 
-/** MySQL / network errors worth retrying. */
+/**
+ * Only retry genuinely transient connection drops and deadlocks.
+ * Never retry pool-exhaustion, sequence timeouts, or lock-wait timeouts — doing
+ * so creates a 3x retry storm when MySQL is already saturated.
+ */
 const RETRYABLE_DB_ERRORS = new Set([
   'PROTOCOL_CONNECTION_LOST',
-  'PROTOCOL_SEQUENCE_TIMEOUT',
   'ER_LOCK_DEADLOCK',
-  'ER_LOCK_WAIT_TIMEOUT',
-  'ER_CON_COUNT_ERROR',
   'ECONNRESET',
-  'ETIMEDOUT',
 ]);
 
 function isRetryable(error: unknown): boolean {
@@ -319,7 +319,7 @@ export class Database {
   ): Promise<ResultSetHeader> {
     if (print) logger.debug({ sql, params }, 'SQL EXECUTE');
     return this._executeWithRetry(async () => {
-      const [result] = await this.getPool().execute<ResultSetHeader>(sql, params);
+      const [result] = await this.getPool().query<ResultSetHeader>(sql, params);
       return result;
     }, 'EXECUTE');
   }

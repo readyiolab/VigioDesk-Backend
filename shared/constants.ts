@@ -3,6 +3,11 @@ import type { FileCategory } from './fileType';
 
 export const HEAVY_JOBS_QUEUE = 'heavy-jobs';
 export const LIGHT_JOBS_QUEUE = 'light-jobs';
+/** Isolated heavy queues so slow OCR/LibreOffice/Chromium never starve fast PDF tools. */
+export const OCR_JOBS_QUEUE = 'ocr-jobs';
+export const OFFICE_JOBS_QUEUE = 'office-jobs';
+export const BROWSER_JOBS_QUEUE = 'browser-jobs';
+export const PDF_CPU_JOBS_QUEUE = 'pdf-cpu-jobs';
 export const MAINTENANCE_QUEUE = 'maintenance';
 export const DEAD_JOBS_QUEUE = 'dead-jobs';
 /** Dedicated queue for sealing signed PDFs (stamp + cert + PKCS#7). */
@@ -163,3 +168,38 @@ export const AI_EXTRACT_QUEUE = 'ai-extract';
 export const WEBREPORTS_QUEUE = 'webreports';
 
 export const SUPPORTED_TOOLS: ToolName[] = [...HEAVY_TOOLS, ...LIGHT_TOOLS];
+
+export const PDF_JOB_QUEUES = [
+  HEAVY_JOBS_QUEUE,
+  LIGHT_JOBS_QUEUE,
+  OCR_JOBS_QUEUE,
+  OFFICE_JOBS_QUEUE,
+  BROWSER_JOBS_QUEUE,
+  PDF_CPU_JOBS_QUEUE,
+] as const;
+
+export type PdfJobQueueName = (typeof PDF_JOB_QUEUES)[number];
+
+/** Route each tool to an isolated queue so slow jobs never block fast ones. */
+export function routeToolToQueue(tool: ToolName): PdfJobQueueName {
+  switch (tool) {
+    case 'ocr':
+      return OCR_JOBS_QUEUE;
+    case 'officeConvert':
+      return OFFICE_JOBS_QUEUE;
+    case 'htmlToPdf':
+      return BROWSER_JOBS_QUEUE;
+    case 'compress':
+    case 'pdfToJpg':
+    case 'pdfa':
+    case 'pdfToMarkdown':
+    case 'compare':
+    case 'workflow':
+      return PDF_CPU_JOBS_QUEUE;
+    case 'merge':
+      // Fast structural merge belongs with light jobs, never behind OCR/Chrome.
+      return LIGHT_JOBS_QUEUE;
+    default:
+      return LIGHT_JOBS_QUEUE;
+  }
+}

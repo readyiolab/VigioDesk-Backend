@@ -22,20 +22,23 @@ export function requestMetricsMiddleware(req: Request, res: Response, next: Next
   const start = Date.now();
 
   res.on('finish', () => {
+    const durationMs = Date.now() - start;
     if (!skip) metricsDecInFlight();
-    metricsRecordHttp(res.statusCode, Date.now() - start);
-    // Enrich pino-http log context when available
-    const anyRes = res as Response & { err?: unknown };
-    void anyRes;
-    (req as Request & { log?: { info: (o: object, m: string) => void } }).log?.info?.(
-      {
-        route: req.route?.path || req.path,
-        method: req.method,
-        status: res.statusCode,
-        durationMs: Date.now() - start,
-      },
-      'request.complete'
-    );
+    metricsRecordHttp(res.statusCode, durationMs);
+    const reqLog = (req as Request & {
+      log?: { info: (o: object, m: string) => void; warn: (o: object, m: string) => void };
+    }).log;
+    const payload = {
+      route: req.route?.path || req.path,
+      method: req.method,
+      status: res.statusCode,
+      durationMs,
+    };
+    if (!skip && durationMs >= 500) {
+      reqLog?.warn?.(payload, 'request.slow');
+    } else {
+      reqLog?.info?.(payload, 'request.complete');
+    }
   });
 
   next();

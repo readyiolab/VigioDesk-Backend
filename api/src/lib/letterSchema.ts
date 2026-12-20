@@ -216,6 +216,7 @@ export async function initializeLetterSchema(conn: PoolConnection): Promise<void
   await ensureIndex(conn, 'tbl_letter_template', 'idx_letter_template_org', 'organizationId, updatedAt');
   await ensureIndex(conn, 'tbl_letter_batch_employee', 'idx_letter_emp_batch_row', 'batchId, rowIndex');
   await ensureIndex(conn, 'tbl_letter_batch_employee', 'idx_letter_emp_batch_validation', 'batchId, validationStatus');
+  await ensureIndex(conn, 'tbl_letter_batch_employee', 'idx_letter_emp_batch_send_val', 'batchId, sendStatus, validationStatus');
 
   await seedOwnerMemberships(conn);
 

@@ -3,11 +3,16 @@ import { redis } from './redis';
 import {
   HEAVY_JOBS_QUEUE,
   LIGHT_JOBS_QUEUE,
+  OCR_JOBS_QUEUE,
+  OFFICE_JOBS_QUEUE,
+  BROWSER_JOBS_QUEUE,
+  PDF_CPU_JOBS_QUEUE,
   MAINTENANCE_QUEUE,
   DEAD_JOBS_QUEUE,
-  HEAVY_TOOLS,
   SIGN_FINALIZE_QUEUE,
   SIGN_CONVERT_QUEUE,
+  routeToolToQueue,
+  type PdfJobQueueName,
 } from '../../../shared/constants';
 import { ToolName, JobPayload } from '../../../shared/types';
 import { logger } from './logger';
@@ -34,9 +39,48 @@ export const lightQueue = new Queue<JobPayload>(LIGHT_JOBS_QUEUE, {
       delay: 2000,
     },
     removeOnComplete: true,
-    removeOnFail: false,
+    removeOnFail: { age: 24 * 3600, count: 1000 },
   },
 });
+
+const heavyDefaults = {
+  attempts: 3,
+  backoff: {
+    type: 'exponential' as const,
+    delay: 5000,
+  },
+  removeOnComplete: true,
+  removeOnFail: { age: 24 * 3600, count: 1000 },
+};
+
+export const ocrQueue = new Queue<JobPayload>(OCR_JOBS_QUEUE, {
+  connection: redis as any,
+  defaultJobOptions: heavyDefaults,
+});
+
+export const officeQueue = new Queue<JobPayload>(OFFICE_JOBS_QUEUE, {
+  connection: redis as any,
+  defaultJobOptions: heavyDefaults,
+});
+
+export const browserQueue = new Queue<JobPayload>(BROWSER_JOBS_QUEUE, {
+  connection: redis as any,
+  defaultJobOptions: heavyDefaults,
+});
+
+export const pdfCpuQueue = new Queue<JobPayload>(PDF_CPU_JOBS_QUEUE, {
+  connection: redis as any,
+  defaultJobOptions: heavyDefaults,
+});
+
+export const pdfQueuesByName: Record<PdfJobQueueName, Queue<JobPayload>> = {
+  [HEAVY_JOBS_QUEUE]: heavyQueue,
+  [LIGHT_JOBS_QUEUE]: lightQueue,
+  [OCR_JOBS_QUEUE]: ocrQueue,
+  [OFFICE_JOBS_QUEUE]: officeQueue,
+  [BROWSER_JOBS_QUEUE]: browserQueue,
+  [PDF_CPU_JOBS_QUEUE]: pdfCpuQueue,
+};
 
 export interface SignFinalizePayload {
   documentId: string;
@@ -117,9 +161,8 @@ export async function pushToQueue(
     options,
   };
 
-  const isHeavy = HEAVY_TOOLS.includes(tool);
-  const queue = isHeavy ? heavyQueue : lightQueue;
-  const queueName = isHeavy ? HEAVY_JOBS_QUEUE : LIGHT_JOBS_QUEUE;
+  const queueName = routeToolToQueue(tool);
+  const queue = pdfQueuesByName[queueName];
 
   const priority = plan === 'FREE' ? 10 : 1;
 

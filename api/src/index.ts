@@ -25,8 +25,14 @@ import { startSignFinalizeWorker, stopSignFinalizeWorker } from './lib/signFinal
 import { startLetterWorkers, stopLetterWorkers } from './lib/letterWorkers';
 import { startSignReminderWorker, stopSignReminderWorker } from './lib/signReminderWorker';
 import { startWebreportsScheduleWorker, stopWebreportsScheduleWorker } from './lib/webreportsScheduleWorker';
-import { startStorageCacheInvalidationSubscriber, startByocHealthAlertSubscriber } from './lib/storage';
-import { redis } from './lib/redis';
+import {
+  startStorageCacheInvalidationSubscriber,
+  stopStorageCacheInvalidationSubscriber,
+  startByocHealthAlertSubscriber,
+} from './lib/storage';
+import { closeAllQueueEvents } from './lib/queueEvents';
+import { closeAiExtractEvents } from './modules/ai/ai.service';
+import { redis, redisHttp } from './lib/redis';
 import { db } from './lib/mysql';
 
 process.on('unhandledRejection', (reason) => {
@@ -213,10 +219,21 @@ async function bootstrap() {
     } else {
       logger.info('Inline letter/sign workers disabled — start them from the worker process');
     }
-    // PRO/ENTERPRISE automatic eSign recipient reminders
-    void startSignReminderWorker();
-    // Scheduled WebReports (PRO+)
-    void startWebreportsScheduleWorker();
+    // Run repeatable cron workers only on PM2 primary instance (0) or single-node dev
+    // so clustered API replicas do not duplicate scheduled sweeps on every restart.
+    const isPrimaryInstance =
+      process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
+    if (isPrimaryInstance) {
+      // PRO/ENTERPRISE automatic eSign recipient reminders
+      void startSignReminderWorker();
+      // Scheduled WebReports (PRO+)
+      void startWebreportsScheduleWorker();
+    } else {
+      logger.info(
+        { instance: process.env.NODE_APP_INSTANCE },
+        'Skipping repeatable reminder/schedule workers on secondary cluster instance'
+      );
+    }
 
     // 3. Start HTTP Server
     const server = app.listen(env.PORT, () => {
@@ -280,8 +297,16 @@ async function bootstrap() {
         logger.warn({ err }, 'Error closing sign-finalize worker');
       }
       try {
+        closeAllQueueEvents();
+        await closeAiExtractEvents();
+        await stopStorageCacheInvalidationSubscriber();
+      } catch (err) {
+        logger.warn({ err }, 'Error closing event subscribers');
+      }
+      try {
+        await redisHttp.quit();
         await redis.quit();
-        logger.info('Redis connection closed.');
+        logger.info('Redis connections closed.');
       } catch (err) {
         logger.warn({ err }, 'Error closing Redis');
       }

@@ -1,4 +1,4 @@
-import { redis } from './redis';
+import { redisHttp } from './redis';
 
 // Short-TTL cache of the minimal user record used on every authenticated request
 // (id + plan + emailVerified + org storage context). Keeps auth/org lookup off
@@ -18,14 +18,19 @@ export interface CachedUser {
 }
 
 export async function getCachedUser(id: string): Promise<CachedUser | null> {
-  const raw = await redis.get(`${PREFIX}${id}`);
-  return raw ? (JSON.parse(raw) as CachedUser) : null;
+  const raw = await redisHttp.get(`${PREFIX}${id}`);
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as CachedUser;
+  } catch {
+    return null;
+  }
 }
 
 export async function setCachedUser(user: CachedUser): Promise<void> {
-  await redis.set(`${PREFIX}${user.id}`, JSON.stringify(user), 'EX', TTL_SECONDS);
+  await redisHttp.set(`${PREFIX}${user.id}`, JSON.stringify(user), 'EX', TTL_SECONDS);
 }
 
 export async function invalidateUser(id: string): Promise<void> {
-  await redis.del(`${PREFIX}${id}`);
+  await redisHttp.del(`${PREFIX}${id}`);
 }

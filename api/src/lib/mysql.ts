@@ -113,6 +113,14 @@ async function initializeDatabase(dbPool: Pool): Promise<void> {
     await ensureIndex(conn, 'tbl_job', 'idx_job_user_created', 'userId, createdAt');
     // Hot path: History / active-jobs poll filters by user + status + createdAt
     await ensureIndex(conn, 'tbl_job', 'idx_job_user_status_created', 'userId, status, createdAt');
+    await ensureColumn(conn, 'tbl_job', 'startedAt', 'DATETIME(3) NULL AFTER createdAt');
+    await ensureColumn(
+      conn,
+      'tbl_job',
+      'updatedAt',
+      'DATETIME(3) DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3) AFTER completedAt'
+    );
+    await ensureIndex(conn, 'tbl_job', 'idx_job_status_started', 'status, startedAt');
     await ensureIndex(conn, 'tbl_subscription', 'idx_sub_razorpay', 'razorpaySubId');
     await ensureIndex(conn, 'tbl_cloud_integration', 'idx_cloud_user', 'userId');
 

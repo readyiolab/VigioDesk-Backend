@@ -238,8 +238,8 @@ export const diagramsController = {
 
   async aiEdit(req: Request, res: Response, next: NextFunction) {
     try {
-      // Ensure diagram exists in org (authz); AI edit itself is page-local.
-      await diagramsService.get(req.orgContext!.organizationId, req.params.id);
+      // Ensure diagram exists in org (authz only — skip LONGTEXT fetch).
+      await diagramsService.assertExists(req.orgContext!.organizationId, req.params.id);
       res.json(
         await diagramAiService.edit(
           req.user.id,
@@ -271,7 +271,7 @@ export const diagramsController = {
 
   async aiAnalyze(req: Request, res: Response, next: NextFunction) {
     try {
-      await diagramsService.get(req.orgContext!.organizationId, req.params.id);
+      await diagramsService.assertExists(req.orgContext!.organizationId, req.params.id);
       res.json(
         await diagramAiService.analyze(req.user.id, req.user.plan, req.body.page)
       );
@@ -282,7 +282,7 @@ export const diagramsController = {
 
   async aiExplain(req: Request, res: Response, next: NextFunction) {
     try {
-      await diagramsService.get(req.orgContext!.organizationId, req.params.id);
+      await diagramsService.assertExists(req.orgContext!.organizationId, req.params.id);
       res.json(
         await diagramAiService.explain(req.user.id, req.user.plan, req.body.page)
       );
@@ -293,7 +293,7 @@ export const diagramsController = {
 
   async aiExplainSelection(req: Request, res: Response, next: NextFunction) {
     try {
-      await diagramsService.get(req.orgContext!.organizationId, req.params.id);
+      await diagramsService.assertExists(req.orgContext!.organizationId, req.params.id);
       res.json(
         await diagramAiService.explainSelection(
           req.user.id,
@@ -311,7 +311,7 @@ export const diagramsController = {
     try {
       const orgId = req.orgContext!.organizationId;
       const id = req.params.id;
-      await diagramsService.get(orgId, id);
+      await diagramsService.assertExists(orgId, id);
       const fromV = Number(req.body.fromVersion);
       const toV = Number(req.body.toVersion);
       const fromSnap = await diagramsService.getVersionContent(orgId, id, fromV);
@@ -350,9 +350,9 @@ export const diagramsController = {
 
   async presenceHeartbeat(req: Request, res: Response, next: NextFunction) {
     try {
-      // Validate share exists / not revoked
-      await diagramsService.getByShareToken(req.params.token);
-      const peers = upsertPresence(req.params.token, req.body);
+      // Lightweight token validation (cached, no LONGTEXT contentJson fetch).
+      await diagramsService.validateShareToken(req.params.token);
+      const peers = await upsertPresence(req.params.token, req.body);
       res.json({ peers });
     } catch (e) {
       next(e);
@@ -361,9 +361,9 @@ export const diagramsController = {
 
   async presenceList(req: Request, res: Response, next: NextFunction) {
     try {
-      await diagramsService.getByShareToken(req.params.token);
+      await diagramsService.validateShareToken(req.params.token);
       const exclude = typeof req.query.clientId === 'string' ? req.query.clientId : undefined;
-      res.json({ peers: listPresence(req.params.token, exclude) });
+      res.json({ peers: await listPresence(req.params.token, exclude) });
     } catch (e) {
       next(e);
     }
@@ -371,7 +371,7 @@ export const diagramsController = {
 
   async presenceLeave(req: Request, res: Response, next: NextFunction) {
     try {
-      leavePresence(req.params.token, req.body.clientId);
+      await leavePresence(req.params.token, req.body.clientId);
       res.json({ ok: true });
     } catch (e) {
       next(e);

@@ -7,6 +7,8 @@ import { parsePagination, paginationMeta } from '../../lib/pagination';
 import { cacheDel, cacheGetJson, cacheSetJson, listCacheKey } from '../../lib/listCache';
 
 const MAX_VERSIONS = 20;
+const VERSION_SNAPSHOT_MIN_INTERVAL_MS = 5 * 60 * 1000;
+const SHARE_VALID_CACHE_TTL_S = 30;
 
 const PAPER_A4 = { w: 794, h: 1123 };
 
@@ -114,8 +116,24 @@ async function insertVersion(
   diagramId: string,
   version: number,
   contentJson: string,
-  createdBy: string
+  createdBy: string,
+  opts?: { force?: boolean }
 ) {
+  if (!opts?.force) {
+    const latest = await db.query<any>(
+      `SELECT createdAt FROM tbl_diagram_version
+        WHERE diagramId = ?
+        ORDER BY version DESC
+        LIMIT 1`,
+      [diagramId]
+    );
+    if (
+      latest?.createdAt &&
+      Date.now() - new Date(latest.createdAt).getTime() < VERSION_SNAPSHOT_MIN_INTERVAL_MS
+    ) {
+      return;
+    }
+  }
   await db.insert('tbl_diagram_version', {
     id: newId(),
     diagramId,
@@ -127,19 +145,47 @@ async function insertVersion(
 }
 
 async function pruneVersions(diagramId: string) {
-  const rows = await db.queryAll<any>(
-    `SELECT id, version FROM tbl_diagram_version
-      WHERE diagramId = ?
-      ORDER BY version DESC`,
-    [diagramId]
-  );
-  if (rows.length <= MAX_VERSIONS) return;
-  const toDelete = rows.slice(MAX_VERSIONS).map((r) => r.id);
-  if (!toDelete.length) return;
+  // Single statement deletes anything older than the newest MAX_VERSIONS rows.
   await db.execute(
-    `DELETE FROM tbl_diagram_version WHERE id IN (${toDelete.map(() => '?').join(',')})`,
-    toDelete
+    `DELETE FROM tbl_diagram_version
+      WHERE diagramId = ?
+        AND id NOT IN (
+          SELECT id FROM (
+            SELECT id FROM tbl_diagram_version
+             WHERE diagramId = ?
+             ORDER BY version DESC
+             LIMIT ?
+          ) keep_versions
+        )`,
+    [diagramId, diagramId, MAX_VERSIONS]
   );
+}
+
+async function attachThumbnailUrls(rows: any[]): Promise<Record<string, unknown>[]> {
+  const mapped = rows.map((r) => publicDiagram(r, false));
+  const withThumb = mapped.filter((d) => typeof d.thumbnailPngKey === 'string' && d.thumbnailPngKey);
+  if (!withThumb.length) return mapped;
+
+  const { getSignedDownloadUrl } = await import('../../lib/s3.js');
+  const CONCURRENCY = 6;
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, withThumb.length) }, async () => {
+      while (next < withThumb.length) {
+        const item = withThumb[next++]!;
+        try {
+          item.thumbnailUrl = await getSignedDownloadUrl(
+            item.thumbnailPngKey as string,
+            undefined,
+            300
+          );
+        } catch {
+          // Thumbnail signing is best-effort
+        }
+      }
+    })
+  );
+  return mapped;
 }
 
 export const diagramsService = {
@@ -174,9 +220,13 @@ export const diagramsService = {
       );
     }
     return {
-      diagrams: rows.map((r) => publicDiagram(r, false)),
+      diagrams: await attachThumbnailUrls(rows),
       pagination: paginationMeta(safePage, safeLimit, total),
     };
+  },
+
+  async assertExists(organizationId: string, id: string) {
+    return requireDiagram(organizationId, id, false);
   },
 
   async get(organizationId: string, id: string) {
@@ -202,7 +252,7 @@ export const diagramsService = {
       currentVersion: 1,
       createdBy: userId,
     });
-    await insertVersion(id, 1, contentJson, userId);
+    await insertVersion(id, 1, contentJson, userId, { force: true });
     return this.get(organizationId, id);
   },
 
@@ -215,6 +265,7 @@ export const diagramsService = {
       folderId?: string | null;
       content?: DiagramDocument;
       thumbnailPngKey?: string | null;
+      forceVersion?: boolean;
     }
   ) {
     const row = await requireDiagram(organizationId, id, false);
@@ -245,18 +296,39 @@ export const diagramsService = {
           409
         );
       }
-      await insertVersion(id, nextVersion, contentJson, userId);
-      return this.get(organizationId, id);
+      await insertVersion(id, nextVersion, contentJson, userId, {
+        force: input.forceVersion,
+      });
+      // Return metadata directly — avoids re-fetching and re-parsing LONGTEXT contentJson.
+      return publicDiagram(
+        {
+          ...row,
+          title: data.title ?? row.title,
+          folderId: data.folderId !== undefined ? data.folderId : row.folderId,
+          thumbnailPngKey:
+            data.thumbnailPngKey !== undefined ? data.thumbnailPngKey : row.thumbnailPngKey,
+          currentVersion: nextVersion,
+          updatedAt: new Date(),
+        },
+        false
+      );
     }
 
     if (Object.keys(data).length === 0) {
-      return this.get(organizationId, id);
+      return publicDiagram(row, false);
     }
     await db.update('tbl_diagram', data, 'id = ? AND organizationId = ?', [
       id,
       organizationId,
     ]);
-    return this.get(organizationId, id);
+    return publicDiagram(
+      {
+        ...row,
+        ...data,
+        updatedAt: new Date(),
+      },
+      false
+    );
   },
 
   async duplicate(organizationId: string, userId: string, id: string) {
@@ -331,7 +403,8 @@ export const diagramsService = {
     );
     if (!snap) throw new AppError('Version not found', 404);
     const content = parseContent(snap.contentJson);
-    return this.update(organizationId, userId, id, { content });
+    await this.update(organizationId, userId, id, { content, forceVersion: true });
+    return this.get(organizationId, id);
   },
 
   async listFolders(organizationId: string) {
@@ -381,6 +454,7 @@ export const diagramsService = {
       'id = ? AND organizationId = ?',
       [id, organizationId]
     );
+    void cacheDel(listCacheKey('diagram-folders', organizationId));
     return db.select(
       'tbl_diagram_folder',
       '*',
@@ -406,6 +480,7 @@ export const diagramsService = {
       id,
       organizationId,
     ]);
+    void cacheDel(listCacheKey('diagram-folders', organizationId));
     return { ok: true };
   },
 
@@ -415,7 +490,7 @@ export const diagramsService = {
     diagramId: string,
     input: { role: 'VIEW' | 'EDIT'; expiresAt?: string | null }
   ) {
-    await requireDiagram(organizationId, diagramId);
+    await requireDiagram(organizationId, diagramId, false);
     const id = newId();
     const token = crypto.randomBytes(32).toString('hex');
     await db.insert('tbl_diagram_share', {
@@ -432,7 +507,7 @@ export const diagramsService = {
   },
 
   async listShares(organizationId: string, diagramId: string) {
-    await requireDiagram(organizationId, diagramId);
+    await requireDiagram(organizationId, diagramId, false);
     const rows = await db.queryAll<any>(
       `SELECT s.*
          FROM tbl_diagram_share s
@@ -446,7 +521,7 @@ export const diagramsService = {
 
   async revokeShare(organizationId: string, shareId: string) {
     const row = await db.query<any>(
-      `SELECT s.*
+      `SELECT s.id, s.token
          FROM tbl_diagram_share s
          JOIN tbl_diagram d ON d.id = s.diagramId
         WHERE s.id = ? AND d.organizationId = ?`,
@@ -459,7 +534,53 @@ export const diagramsService = {
       'id = ?',
       [shareId]
     );
+    if (row.token) {
+      void cacheDel(listCacheKey('diagram-share-valid', String(row.token)));
+    }
     return { ok: true };
+  },
+
+  /**
+   * Lightweight share-token validation for cursor presence polls.
+   * Never fetches tbl_diagram.contentJson (LONGTEXT). Cached 30s in Redis.
+   */
+  async validateShareToken(token: string): Promise<{ diagramId: string; role: 'VIEW' | 'EDIT' }> {
+    const cacheKey = listCacheKey('diagram-share-valid', token);
+    const cached = await cacheGetJson<{
+      diagramId: string;
+      role: 'VIEW' | 'EDIT';
+      expiresAt: string | null;
+      revokedAt: string | null;
+    }>(cacheKey);
+    if (cached) {
+      if (cached.revokedAt) throw new AppError('This share link has been revoked', 410);
+      if (cached.expiresAt && new Date(cached.expiresAt).getTime() < Date.now()) {
+        throw new AppError('This share link has expired', 410);
+      }
+      return { diagramId: cached.diagramId, role: cached.role };
+    }
+
+    const row = await db.query<any>(
+      `SELECT s.diagramId, s.role, s.expiresAt, s.revokedAt
+         FROM tbl_diagram_share s
+        WHERE s.token = ?
+        LIMIT 1`,
+      [token]
+    );
+    if (!row) throw new AppError('Shared diagram not found', 404);
+    if (row.revokedAt) throw new AppError('This share link has been revoked', 410);
+    if (row.expiresAt && new Date(row.expiresAt).getTime() < Date.now()) {
+      throw new AppError('This share link has expired', 410);
+    }
+
+    const payload = {
+      diagramId: String(row.diagramId),
+      role: row.role as 'VIEW' | 'EDIT',
+      expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
+      revokedAt: row.revokedAt ? new Date(row.revokedAt).toISOString() : null,
+    };
+    void cacheSetJson(cacheKey, payload, SHARE_VALID_CACHE_TTL_S);
+    return { diagramId: payload.diagramId, role: payload.role };
   },
 
   async getByShareToken(token: string) {
@@ -488,11 +609,12 @@ export const diagramsService = {
 
   async updateByShareToken(
     token: string,
-    input: { content: DiagramDocument; title?: string }
+    input: { content: DiagramDocument; title?: string; forceVersion?: boolean }
   ) {
     const row = await db.query<any>(
       `SELECT s.id AS shareId, s.token, s.role, s.expiresAt, s.revokedAt, s.createdBy,
-              d.id, d.organizationId, d.currentVersion
+              d.id, d.organizationId, d.folderId, d.title, d.currentVersion,
+              d.createdBy AS diagramCreatedBy, d.createdAt, d.thumbnailPngKey
          FROM tbl_diagram_share s
          JOIN tbl_diagram d ON d.id = s.diagramId
         WHERE s.token = ?`,
@@ -525,7 +647,23 @@ export const diagramsService = {
     if (result.affected_rows === 0) {
       throw new AppError('Diagram was updated elsewhere. Reload and try again.', 409);
     }
-    await insertVersion(row.id, nextVersion, contentJson, row.createdBy);
-    return this.get(row.organizationId, row.id);
+    await insertVersion(row.id, nextVersion, contentJson, row.createdBy, {
+      force: input.forceVersion,
+    });
+    return publicDiagram(
+      {
+        id: row.id,
+        organizationId: row.organizationId,
+        folderId: row.folderId,
+        title: data.title ?? row.title,
+        currentVersion: nextVersion,
+        createdBy: row.diagramCreatedBy,
+        createdAt: row.createdAt,
+        updatedAt: new Date(),
+        thumbnailPngKey: row.thumbnailPngKey,
+      },
+      false,
+      { omitOrg: true }
+    );
   },
 };

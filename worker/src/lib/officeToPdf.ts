@@ -1,33 +1,49 @@
+import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'url';
 import { executeBinary } from './exec';
 
+const LIBREOFFICE_TIMEOUT_MS = 180_000;
+
 async function runLibreOffice(args: string[]): Promise<void> {
+  // Unique user installation profile per invocation so concurrent LibreOffice
+  // processes never crash or deadlock on the shared .~lock file.
+  const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), `lo-profile-${crypto.randomUUID()}-`));
+  const profileArg = `-env:UserInstallation=${pathToFileURL(profileDir).href}`;
+  const fullArgs = [profileArg, ...args];
   const loBinary = process.platform === 'win32' ? 'soffice' : 'libreoffice';
+  const execOpts = { timeout: LIBREOFFICE_TIMEOUT_MS };
+
   try {
-    await executeBinary(loBinary, args);
-  } catch (loErr: any) {
-    const msg = String(loErr?.message || loErr);
-    if (process.platform === 'win32' && msg.includes('ENOENT')) {
-      try {
-        await executeBinary('libreoffice', args);
-        return;
-      } catch (fallbackErr: any) {
-        const fb = String(fallbackErr?.message || fallbackErr);
-        if (fb.includes('ENOENT')) {
-          throw new Error(
-            'LibreOffice is not installed on the worker (soffice / libreoffice not found on PATH). Install LibreOffice to enable Office Convert.'
-          );
+    try {
+      await executeBinary(loBinary, fullArgs, execOpts);
+    } catch (loErr: any) {
+      const msg = String(loErr?.message || loErr);
+      if (process.platform === 'win32' && msg.includes('ENOENT')) {
+        try {
+          await executeBinary('libreoffice', fullArgs, execOpts);
+          return;
+        } catch (fallbackErr: any) {
+          const fb = String(fallbackErr?.message || fallbackErr);
+          if (fb.includes('ENOENT')) {
+            throw new Error(
+              'LibreOffice is not installed on the worker (soffice / libreoffice not found on PATH). Install LibreOffice to enable Office Convert.'
+            );
+          }
+          throw fallbackErr;
         }
-        throw fallbackErr;
       }
+      if (msg.includes('ENOENT')) {
+        throw new Error(
+          'LibreOffice is not installed on the worker (soffice / libreoffice not found on PATH). Install LibreOffice to enable Office Convert.'
+        );
+      }
+      throw loErr;
     }
-    if (msg.includes('ENOENT')) {
-      throw new Error(
-        'LibreOffice is not installed on the worker (soffice / libreoffice not found on PATH). Install LibreOffice to enable Office Convert.'
-      );
-    }
-    throw loErr;
+  } finally {
+    fs.rm(profileDir, { recursive: true, force: true }, () => undefined);
   }
 }
 
