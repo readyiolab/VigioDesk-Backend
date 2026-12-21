@@ -76,12 +76,27 @@ async function cleanupExpired(): Promise<void> {
  */
 async function reapStalledJobs(): Promise<void> {
   const cutoff = new Date(Date.now() - env.STALE_JOB_MINUTES * 60 * 1000);
-  const res = await db.execute(
-    `UPDATE tbl_job
-        SET status = 'FAILED', errorMessage = 'Processing stalled and was terminated', completedAt = ?
-      WHERE status = 'PROCESSING' AND COALESCE(startedAt, createdAt) < ?`,
-    [new Date(), cutoff]
-  );
+  let res;
+  try {
+    res = await db.execute(
+      `UPDATE tbl_job
+          SET status = 'FAILED', errorMessage = 'Processing stalled and was terminated', completedAt = ?
+        WHERE status = 'PROCESSING' AND COALESCE(startedAt, createdAt) < ?`,
+      [new Date(), cutoff]
+    );
+  } catch (err: any) {
+    // Boot-race safety: fall back to createdAt until API finishes DDL adding startedAt.
+    if (err?.code === 'ER_BAD_FIELD_ERROR') {
+      res = await db.execute(
+        `UPDATE tbl_job
+            SET status = 'FAILED', errorMessage = 'Processing stalled and was terminated', completedAt = ?
+          WHERE status = 'PROCESSING' AND createdAt < ?`,
+        [new Date(), cutoff]
+      );
+    } else {
+      throw err;
+    }
+  }
   if (res.affectedRows > 0) {
     logger.warn({ count: res.affectedRows }, 'Maintenance: reaped stalled PROCESSING jobs');
   }

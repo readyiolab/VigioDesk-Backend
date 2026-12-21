@@ -18,7 +18,9 @@ export const redisHttp = new Redis(env.REDIS_URL, {
   maxRetriesPerRequest: 1,
   commandTimeout: 2000,
   connectTimeout: 3000,
-  enableOfflineQueue: false,
+  // Keep offline queue enabled so boot-time commands (e.g. rate-limit-redis SCRIPT LOAD)
+  // don't crash before TCP connect finishes; commandTimeout still bounds outage waits to 2s.
+  enableOfflineQueue: true,
   retryStrategy: (times) => Math.min(times * 200, 3000),
 });
 
