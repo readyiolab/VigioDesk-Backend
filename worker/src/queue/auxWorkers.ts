@@ -149,7 +149,7 @@ function meaningfulLength(text: string): number {
 
 async function extractWithPoppler(localPath: string): Promise<string> {
   try {
-    const { extractPdfText } = await import('../lib/pdfText');
+    const { extractPdfText } = await import('../lib/pdfText.js');
     return await extractPdfText(localPath, { requireText: false });
   } catch (err: any) {
     logger.warn({ err: err?.message || err }, 'AI extract: pdftotext fallback failed');
