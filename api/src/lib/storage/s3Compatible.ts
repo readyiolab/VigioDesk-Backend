@@ -23,12 +23,18 @@ import type {
   StorageProviderKind,
 } from './types';
 
-export function requiredS3CorsConfig(appOrigin: string): string {
+function normalizeOrigins(appOrigin: string | string[]): string[] {
+  const list = Array.isArray(appOrigin) ? appOrigin : [appOrigin];
+  return [...new Set(list.map((o) => o.trim().replace(/\/$/, '')).filter(Boolean))];
+}
+
+export function requiredS3CorsConfig(appOrigin: string | string[]): string {
+  const origins = normalizeOrigins(appOrigin);
   return JSON.stringify(
     {
       CORSRules: [
         {
-          AllowedOrigins: [appOrigin.replace(/\/$/, '')],
+          AllowedOrigins: origins.length ? origins : ['https://vigodesk.com'],
           AllowedMethods: ['GET', 'PUT', 'HEAD'],
           AllowedHeaders: ['Content-Type', 'Content-Length', 'Authorization', 'x-amz-*'],
           ExposeHeaders: ['ETag', 'Content-Length'],
@@ -186,10 +192,15 @@ export class S3CompatibleStorageProvider implements StorageProvider {
   }
 
   async copyObject(sourceKey: string, destKey: string): Promise<void> {
+    // Encode each path segment so keys with spaces or special chars never fail.
+    const encodedKey = sourceKey
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
     await this.client.send(
       new CopyObjectCommand({
         Bucket: this.bucket,
-        CopySource: `${this.bucket}/${sourceKey}`,
+        CopySource: `${this.bucket}/${encodedKey}`,
         Key: destKey,
       })
     );
@@ -292,11 +303,11 @@ export class S3CompatibleStorageProvider implements StorageProvider {
     await this.deleteObject(probeKey);
   }
 
-  async checkCors(appOrigin: string): Promise<CorsCheckResult> {
-    const origin = appOrigin.replace(/\/$/, '');
-    const requiredConfig = requiredS3CorsConfig(origin);
+  async checkCors(appOrigin: string | string[]): Promise<CorsCheckResult> {
+    const origins = normalizeOrigins(appOrigin);
+    const requiredConfig = requiredS3CorsConfig(origins);
 
-    // Platform Spaces is configured by us — always ok for our own origin.
+    // Platform Spaces is configured by us — always ok for our own origins.
     if (this.kind === 'PLATFORM') {
       return { ok: true, requiredConfig };
     }
@@ -304,37 +315,40 @@ export class S3CompatibleStorageProvider implements StorageProvider {
     try {
       const res = await this.client.send(new GetBucketCorsCommand({ Bucket: this.bucket }));
       const rules = res.CORSRules ?? [];
-      const matches = rules.some((rule) => {
-        const origins = rule.AllowedOrigins ?? [];
+      const primaryOrigin = origins[0] || 'https://vigodesk.com';
+      const matchesOrigin = (rule: (typeof rules)[number], target: string) => {
+        const allowed = rule.AllowedOrigins ?? [];
         const methods = (rule.AllowedMethods ?? []).map((m) => m.toUpperCase());
         const headers = (rule.AllowedHeaders ?? []).map((h) => h.toLowerCase());
         const originOk =
-          origins.includes('*') ||
-          origins.some((o) => o.replace(/\/$/, '').toLowerCase() === origin.toLowerCase());
+          allowed.includes('*') ||
+          allowed.some((o) => o.replace(/\/$/, '').toLowerCase() === target.toLowerCase());
         const putOk = methods.includes('PUT');
         const headerOk =
           headers.includes('*') ||
           headers.includes('content-type') ||
           headers.some((h) => h.includes('content-type'));
         return originOk && putOk && headerOk;
-      });
+      };
 
-      if (matches) return { ok: true, requiredConfig };
+      const missing = origins.filter((o) => !rules.some((r) => matchesOrigin(r, o)));
+      if (origins.length ? missing.length === 0 : rules.some((r) => matchesOrigin(r, primaryOrigin))) {
+        return { ok: true, requiredConfig };
+      }
       return {
         ok: false,
-        reason:
-          'Bucket CORS does not allow PUT from your app origin with Content-Type. Apply the config below.',
+        reason: `Bucket CORS is missing PUT + Content-Type access for: ${missing.join(', ')}`,
         requiredConfig,
       };
     } catch (err: any) {
       const code = err?.name || err?.Code || '';
-      // R2 / MinIO may not support GetBucketCors — tell the customer to set it manually.
+      // R2 / MinIO / GCS HMAC often cannot read CORS via API — browser probe verifies it live.
       return {
         ok: false,
         reason:
           code === 'NoSuchCORSConfiguration' || code === 'NotImplemented'
-            ? 'No CORS configuration found on this bucket. Apply the config below so browser uploads work.'
-            : `Could not read bucket CORS (${code || err?.message || 'unknown'}). Apply the config below, then re-test.`,
+            ? 'Could not confirm CORS rules automatically. Apply the config below, then verify with the live browser upload test.'
+            : `Could not read bucket CORS (${code || err?.message || 'unknown'}). Apply the config below or use the live browser upload test.`,
         requiredConfig,
       };
     }

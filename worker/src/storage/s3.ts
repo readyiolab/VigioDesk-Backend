@@ -133,8 +133,11 @@ export function startWorkerStorageCacheSubscriber(): void {
   }
 }
 
+let cachedPlatformClient: ResolvedClient | null = null;
+
 function platformClient(): ResolvedClient {
-  return {
+  if (cachedPlatformClient) return cachedPlatformClient;
+  cachedPlatformClient = {
     kind: 's3',
     bucket: env.DO_SPACES_BUCKET,
     client: new S3Client({
@@ -149,6 +152,7 @@ function platformClient(): ResolvedClient {
       responseChecksumValidation: 'WHEN_REQUIRED',
     }),
   };
+  return cachedPlatformClient;
 }
 
 /** Legacy export used by older call sites (platform client only). */

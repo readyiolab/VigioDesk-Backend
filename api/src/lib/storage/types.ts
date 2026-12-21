@@ -107,8 +107,8 @@ export interface StorageProvider {
   /** Health check used by Test Connection. */
   ensureAccessible(): Promise<void>;
   /**
-   * Verify the bucket/container allows browser PUTs from appOrigin.
+   * Verify the bucket/container allows browser PUTs from appOrigin(s).
    * Returns structured guidance when CORS is missing or incomplete.
    */
-  checkCors(appOrigin: string): Promise<CorsCheckResult>;
+  checkCors(appOrigin: string | string[]): Promise<CorsCheckResult>;
 }

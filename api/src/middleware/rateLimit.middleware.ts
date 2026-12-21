@@ -195,16 +195,40 @@ export const pollRateLimiter = rateLimit({
   },
 });
 
-/** BYOC storage test/save — outbound network + probe writes; keep tight. */
+/** BYOC storage test/save — outbound network + probe writes; generous enough for setup retries. */
 export const enterpriseStorageLimiter = rateLimit({
   ...common,
   windowMs: 60 * 60 * 1000, // 1 hour
-  max: 10,
+  max: 30,
   store: redisStore('rl:enterprise-storage:'),
   keyGenerator: (req) => (req as any).user?.id || req.ip || 'anon',
   message: {
     status: 'error',
-    message: 'Too many storage connection attempts. Please try again in an hour.',
+    message: 'Too many storage test attempts. Please wait a bit before trying again.',
+  },
+});
+
+export const enterpriseSaveLimiter = rateLimit({
+  ...common,
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  store: redisStore('rl:enterprise-save:'),
+  keyGenerator: (req) => (req as any).user?.id || req.ip || 'anon',
+  message: {
+    status: 'error',
+    message: 'Too many storage save attempts. Please wait a bit before trying again.',
+  },
+});
+
+/** Public one-time IT-admin BYOC setup link endpoints. */
+export const publicByocSetupLimiter = rateLimit({
+  ...common,
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  store: redisStore('rl:byoc-public-setup:'),
+  message: {
+    status: 'error',
+    message: 'Too many requests for this setup link. Please wait a few minutes.',
   },
 });
 

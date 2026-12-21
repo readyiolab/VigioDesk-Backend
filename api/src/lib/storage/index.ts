@@ -485,12 +485,138 @@ export function isTerminalStorageError(err: unknown): boolean {
   return false;
 }
 
+/** All customer browser origins that perform direct presigned PUT/GET uploads. */
+export function getAllowedByocOrigins(): string[] {
+  const fromEnv = env.CORS_ORIGINS.split(',')
+    .map((o) => o.trim().replace(/\/$/, ''))
+    .filter(Boolean)
+    .filter((o) => {
+      if (env.NODE_ENV !== 'production') return true;
+      return !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(o);
+    });
+  const base = [
+    env.APP_URL.replace(/\/$/, ''),
+    ...(env.NODE_ENV === 'production'
+      ? ['https://vigodesk.com', 'https://www.vigodesk.com', 'https://pdf.zuvigo.com']
+      : []),
+    ...fromEnv,
+  ];
+  return [...new Set(base.filter(Boolean))];
+}
+
+/** Translate cryptic cloud SDK errors into plain English for non-technical users. */
+export function translateStorageError(err: unknown, provider?: StorageProviderKind): string {
+  const msg = String((err as any)?.message || err || '');
+  const code = String((err as any)?.name || (err as any)?.Code || (err as any)?.code || '');
+  const haystack = `${code} ${msg}`.toLowerCase();
+
+  if (haystack.includes('invalidaccesskeyid')) {
+    return 'Access Key ID was not recognized. Double-check you copied the full key with no extra spaces.';
+  }
+  if (haystack.includes('signaturedoesnotmatch')) {
+    return 'Secret Access Key does not match your Access Key ID. Double-check for missing characters or regenerate the key.';
+  }
+  if (haystack.includes('nosuchbucket') || haystack.includes('container') && haystack.includes('not exist')) {
+    return 'We could not find that bucket/container name. Check the exact spelling and make sure it is in the selected region.';
+  }
+  if (haystack.includes('permanentredirect') || haystack.includes('authorizationheadermalformed')) {
+    return 'The region does not match this bucket. Pick the exact region where the bucket was created.';
+  }
+  if (haystack.includes('accessdenied') || haystack.includes('authorizationfailure') || haystack.includes('authenticationfailed')) {
+    return provider === 'AZURE_BLOB'
+      ? 'Permission denied by Azure. Verify your connection string / account key has read and write access to this container.'
+      : 'Permission denied by your cloud provider. Apply the IAM permissions policy from Step 2 to this key/user, then test again.';
+  }
+  if (haystack.includes('enotfound') || haystack.includes('econnrefused') || haystack.includes('timedout')) {
+    return 'Could not reach the storage endpoint URL. Verify the endpoint address and that it is publicly reachable over HTTPS.';
+  }
+  if (haystack.includes('serviceaccountjson')) {
+    return 'For Google Cloud Storage, please generate HMAC Access Key + Secret under Cloud Storage → Settings → Interoperability.';
+  }
+  return msg || 'Could not reach or write to the bucket. Verify your settings and try again.';
+}
+
+export function buildIamPolicyFor(provider: StorageProviderKind, bucket?: string | null): string {
+  const b = (bucket || 'YOUR_BUCKET_NAME').trim() || 'YOUR_BUCKET_NAME';
+  if (provider === 'AZURE_BLOB') {
+    return [
+      `Azure Container: ${b}`,
+      'Recommended setup:',
+      '1. Open Storage Account → Security + networking → Access keys.',
+      '2. Copy "Connection string" (or Account name + Key1).',
+      '3. For least privilege, use a container-scoped policy with Read, Write, Create, Delete, and List.',
+    ].join('\n');
+  }
+  if (provider === 'R2') {
+    return [
+      `Cloudflare R2 Bucket: ${b}`,
+      '1. Go to R2 → Manage R2 API Tokens → Create API token.',
+      '2. Permissions: Object Read & Write.',
+      `3. Specify bucket: "${b}" only.`,
+      '4. Copy Access Key ID, Secret Access Key, and your S3 Endpoint URL (https://<accountid>.r2.cloudflarestorage.com).',
+    ].join('\n');
+  }
+  if (provider === 'GCS') {
+    return [
+      `Google Cloud Storage Bucket: ${b}`,
+      '1. Create a Service Account with role "Storage Object Admin" on this bucket only.',
+      '2. Open Cloud Storage → Settings → Interoperability.',
+      '3. Click "Create a key for a service account" to get HMAC Access Key + Secret.',
+      '4. Endpoint: https://storage.googleapis.com',
+    ].join('\n');
+  }
+  if (provider === 'MINIO') {
+    return JSON.stringify(
+      {
+        Version: '2012-10-17',
+        Statement: [
+          {
+            Effect: 'Allow',
+            Action: [
+              's3:GetObject',
+              's3:PutObject',
+              's3:DeleteObject',
+              's3:AbortMultipartUpload',
+              's3:ListBucket',
+            ],
+            Resource: [`arn:aws:s3:::${b}`, `arn:aws:s3:::${b}/*`],
+          },
+        ],
+      },
+      null,
+      2
+    );
+  }
+  return JSON.stringify(
+    {
+      Version: '2012-10-17',
+      Statement: [
+        {
+          Effect: 'Allow',
+          Action: [
+            's3:PutObject',
+            's3:GetObject',
+            's3:DeleteObject',
+            's3:AbortMultipartUpload',
+            's3:ListBucket',
+            's3:GetBucketCors',
+          ],
+          Resource: [`arn:aws:s3:::${b}`, `arn:aws:s3:::${b}/*`],
+        },
+      ],
+    },
+    null,
+    2
+  );
+}
+
 export function requiredCorsConfigFor(
   provider: StorageProviderKind,
-  appOrigin: string
+  appOrigin?: string | string[]
 ): string {
-  if (provider === 'AZURE_BLOB') return requiredAzureCorsConfig(appOrigin);
-  return requiredS3CorsConfig(appOrigin);
+  const origins = appOrigin ?? getAllowedByocOrigins();
+  if (provider === 'AZURE_BLOB') return requiredAzureCorsConfig(origins);
+  return requiredS3CorsConfig(origins);
 }
 
 export async function runStorageTest(opts: {
@@ -503,16 +629,30 @@ export async function runStorageTest(opts: {
   reachable: boolean;
   canWrite: boolean;
   corsOk: boolean;
+  corsCheckMode: 'api' | 'browser_probe_required';
+  corsProbeUrl: string | null;
+  corsProbeKey: string | null;
+  allowedOrigins: string[];
   requiredCorsConfig: string;
+  iamPolicy: string;
+  friendlyHint?: string;
   message: string;
 }> {
-  const requiredCorsConfig = requiredCorsConfigFor(opts.provider, env.APP_URL);
+  const allowedOrigins = getAllowedByocOrigins();
+  const requiredCorsConfig = requiredCorsConfigFor(opts.provider, allowedOrigins);
+  const iamPolicy = buildIamPolicyFor(opts.provider, opts.bucket);
+
   if (opts.provider === 'PLATFORM') {
     return {
       reachable: true,
       canWrite: true,
       corsOk: true,
+      corsCheckMode: 'api',
+      corsProbeUrl: null,
+      corsProbeKey: null,
+      allowedOrigins,
       requiredCorsConfig,
+      iamPolicy,
       message: 'Platform storage is ready',
     };
   }
@@ -521,12 +661,19 @@ export async function runStorageTest(opts: {
   try {
     provider = await buildStorageProvider(opts);
   } catch (err: any) {
+    const friendly = translateStorageError(err, opts.provider);
     return {
       reachable: false,
       canWrite: false,
       corsOk: false,
+      corsCheckMode: 'browser_probe_required',
+      corsProbeUrl: null,
+      corsProbeKey: null,
+      allowedOrigins,
       requiredCorsConfig,
-      message: err?.message || 'Invalid storage configuration',
+      iamPolicy,
+      friendlyHint: friendly,
+      message: friendly,
     };
   }
 
@@ -535,18 +682,25 @@ export async function runStorageTest(opts: {
     await provider.ensureAccessible();
     canWrite = true;
   } catch (err: any) {
+    const friendly = translateStorageError(err, opts.provider);
     return {
       reachable: false,
       canWrite: false,
       corsOk: false,
+      corsCheckMode: 'browser_probe_required',
+      corsProbeUrl: null,
+      corsProbeKey: null,
+      allowedOrigins,
       requiredCorsConfig,
-      message: err?.message || 'Could not reach or write to the bucket',
+      iamPolicy,
+      friendlyHint: friendly,
+      message: friendly,
     };
   }
 
   let cors: CorsCheckResult;
   try {
-    cors = await provider.checkCors(env.APP_URL);
+    cors = await provider.checkCors(allowedOrigins);
   } catch (err: any) {
     cors = {
       ok: false,
@@ -555,15 +709,58 @@ export async function runStorageTest(opts: {
     };
   }
 
+  // Always mint a short-lived browser CORS probe PUT URL so R2/MinIO/GCS/restricted-IAM
+  // customers can prove real browser uploads work even when GetBucketCors is unsupported.
+  let corsProbeUrl: string | null = null;
+  let corsProbeKey: string | null = null;
+  try {
+    corsProbeKey = `.pdftoolkit-health/cors-probe-${crypto.randomUUID()}.txt`;
+    corsProbeUrl = await provider.presignPut(corsProbeKey, 'text/plain', 300);
+  } catch {
+    corsProbeUrl = null;
+    corsProbeKey = null;
+  }
+
   return {
     reachable: true,
     canWrite,
     corsOk: cors.ok,
+    corsCheckMode: cors.ok ? 'api' : 'browser_probe_required',
+    corsProbeUrl,
+    corsProbeKey,
+    allowedOrigins,
     requiredCorsConfig: cors.requiredConfig || requiredCorsConfig,
+    iamPolicy,
+    friendlyHint: cors.ok
+      ? undefined
+      : 'Apply the CORS config below (or let the live browser upload test verify your bucket).',
     message: cors.ok
       ? 'Connected successfully — CORS verified'
-      : cors.reason || 'Connected, but CORS is incomplete',
+      : cors.reason || 'Connected, but CORS needs verification',
   };
+}
+
+/** Verify the browser actually uploaded the CORS probe object, then clean it up. */
+export async function verifyAndCleanupCorsProbe(
+  opts: {
+    provider: StorageProviderKind;
+    bucket?: string;
+    region?: string;
+    endpoint?: string;
+    credentials?: ProviderCredentials | null;
+  },
+  corsProbeKey: string
+): Promise<boolean> {
+  if (!corsProbeKey.startsWith('.pdftoolkit-health/cors-probe-')) return false;
+  const provider = await buildStorageProvider(opts);
+  try {
+    const size = await provider.headSize(corsProbeKey);
+    return size > 0;
+  } catch {
+    return false;
+  } finally {
+    await provider.deleteObject(corsProbeKey).catch(() => undefined);
+  }
 }
 
 /** Create a new immutable binding and point the org config at it. */

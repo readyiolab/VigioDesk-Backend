@@ -2,7 +2,7 @@
  * Notify org owners when BYOC storage flips CONNECTED → ERROR.
  * Worker publishes on Redis; API (which has SMTP) sends the email.
  */
-import { redis } from '../redis';
+import { redis, redisHttp } from '../redis';
 import { db } from '../mysql';
 import { env } from '../../config/env';
 import { isMailerConfigured, sendMail } from '../mailer';
@@ -26,6 +26,15 @@ export async function publishByocHealthAlert(alert: ByocHealthAlert): Promise<vo
 }
 
 async function sendOwnerAlert(alert: ByocHealthAlert): Promise<void> {
+  // Cluster dedup: only ONE API replica emails the owner per failure transition per hour.
+  const dedupKey = `byoc:alert:sent:${alert.organizationId}`;
+  try {
+    const acquired = await redisHttp.set(dedupKey, '1', 'EX', 3600, 'NX');
+    if (!acquired) return;
+  } catch {
+    // Proceed best-effort if Redis is unavailable
+  }
+
   let ownerEmail = alert.ownerEmail;
   let orgName = alert.orgName;
 
@@ -52,7 +61,7 @@ async function sendOwnerAlert(alert: ByocHealthAlert): Promise<void> {
   }
 
   const settingsUrl = `${env.APP_URL.replace(/\/$/, '')}/settings/cloud`;
-  const subject = `[Zuvigo] Cloud storage error for ${orgName || 'your organization'}`;
+  const subject = `[Vigodesk] Cloud storage error for ${orgName || 'your organization'}`;
   const text = [
     `Your connected cloud storage reported an error and is temporarily unavailable for new uploads.`,
     '',

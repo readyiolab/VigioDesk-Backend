@@ -112,26 +112,46 @@ async function probeBinding(binding: any): Promise<{ ok: boolean; corsOk: boolea
         accessKeyId: creds.accessKeyId,
         secretAccessKey: creds.secretAccessKey,
       },
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+      responseChecksumValidation: 'WHEN_REQUIRED',
+      maxAttempts: 2,
     });
-    try {
-      await client.send(new HeadBucketCommand({ Bucket: bucket }));
-    } catch {
-      await client.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1 }));
-    }
     const probeKey = `.pdftoolkit-health/${Date.now()}.txt`;
-    await client.send(
-      new PutObjectCommand({ Bucket: bucket, Key: probeKey, Body: Buffer.from('ok') })
-    );
-    await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probeKey }));
-
-    let corsOk = false;
     try {
-      const cors = await client.send(new GetBucketCorsCommand({ Bucket: bucket }));
-      corsOk = (cors.CORSRules ?? []).length > 0;
-    } catch {
-      corsOk = false;
+      try {
+        await client.send(new HeadBucketCommand({ Bucket: bucket }), {
+          abortSignal: AbortSignal.timeout(10_000),
+        });
+      } catch {
+        await client.send(new ListObjectsV2Command({ Bucket: bucket, MaxKeys: 1 }), {
+          abortSignal: AbortSignal.timeout(10_000),
+        });
+      }
+      await client.send(
+        new PutObjectCommand({ Bucket: bucket, Key: probeKey, Body: Buffer.from('ok') }),
+        { abortSignal: AbortSignal.timeout(10_000) }
+      );
+      await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probeKey }), {
+        abortSignal: AbortSignal.timeout(10_000),
+      });
+
+      let corsOk = false;
+      try {
+        const cors = await client.send(new GetBucketCorsCommand({ Bucket: bucket }), {
+          abortSignal: AbortSignal.timeout(10_000),
+        });
+        corsOk = (cors.CORSRules ?? []).some((rule) => {
+          const methods = (rule.AllowedMethods ?? []).map((m) => m.toUpperCase());
+          const origins = rule.AllowedOrigins ?? [];
+          return methods.includes('PUT') && origins.length > 0;
+        });
+      } catch {
+        corsOk = false;
+      }
+      return { ok: true, corsOk };
+    } finally {
+      client.destroy();
     }
-    return { ok: true, corsOk };
   } catch (err: any) {
     return { ok: false, corsOk: false, error: err?.message || String(err) };
   }
@@ -140,6 +160,7 @@ async function probeBinding(binding: any): Promise<{ ok: boolean; corsOk: boolea
 export async function runByocHealthSweep(): Promise<void> {
   if (!env.INFRA_CREDENTIALS_KEY) return;
 
+  // Oldest-tested first so orgs beyond #200 are never starved.
   const configs = await db.queryAll(
     `SELECT c.*, b.id AS bindingId, b.provider AS bProvider, b.bucket AS bBucket,
             b.region AS bRegion, b.endpoint AS bEndpoint, b.encryptedCredentials AS bCreds,
@@ -151,10 +172,14 @@ export async function runByocHealthSweep(): Promise<void> {
       WHERE c.provider <> 'PLATFORM'
         AND c.activeBindingId IS NOT NULL
         AND c.status IN ('CONNECTED', 'ERROR')
-      LIMIT 200`
+      ORDER BY COALESCE(c.lastTestedAt, '1970-01-01') ASC
+      LIMIT 100`
   );
 
-  for (const cfg of configs as any[]) {
+  const PROBE_CONCURRENCY = 5;
+  let nextIdx = 0;
+
+  async function processOne(cfg: any) {
     const binding = {
       id: cfg.bindingId,
       provider: cfg.bProvider || cfg.provider,
@@ -238,6 +263,15 @@ export async function runByocHealthSweep(): Promise<void> {
       }
     }
   }
+
+  await Promise.all(
+    Array.from({ length: Math.min(PROBE_CONCURRENCY, configs.length) }, async () => {
+      while (nextIdx < configs.length) {
+        const cfg = configs[nextIdx++];
+        await processOne(cfg);
+      }
+    })
+  );
 
   logger.info({ checked: configs.length }, 'BYOC health sweep complete');
 }

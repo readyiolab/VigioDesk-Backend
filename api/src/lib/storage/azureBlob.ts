@@ -15,11 +15,17 @@ function azureBlockId(partNumber: number): string {
   return Buffer.from(String(partNumber).padStart(6, '0')).toString('base64');
 }
 
-export function requiredAzureCorsConfig(appOrigin: string): string {
+function normalizeOrigins(appOrigin: string | string[]): string[] {
+  const list = Array.isArray(appOrigin) ? appOrigin : [appOrigin];
+  return [...new Set(list.map((o) => o.trim().replace(/\/$/, '')).filter(Boolean))];
+}
+
+export function requiredAzureCorsConfig(appOrigin: string | string[]): string {
+  const origins = normalizeOrigins(appOrigin);
   return JSON.stringify(
     [
       {
-        allowedOrigins: [appOrigin.replace(/\/$/, '')],
+        allowedOrigins: origins.length ? origins : ['https://vigodesk.com'],
         allowedMethods: ['GET', 'PUT', 'HEAD', 'OPTIONS'],
         allowedHeaders: ['*'],
         exposedHeaders: ['*'],
@@ -139,8 +145,9 @@ export class AzureBlobStorageProvider implements StorageProvider {
   }
 
   async copyObject(sourceKey: string, destKey: string): Promise<void> {
-    const source = this.container.getBlobClient(sourceKey);
-    const poller = await this.container.getBlobClient(destKey).beginCopyFromURL(source.url);
+    // Append a short-lived read SAS so server-side copy works on private containers.
+    const sourceUrl = this.sasUrl(sourceKey, 'r', 300);
+    const poller = await this.container.getBlobClient(destKey).beginCopyFromURL(sourceUrl);
     await poller.pollUntilDone();
   }
 
@@ -204,36 +211,36 @@ export class AzureBlobStorageProvider implements StorageProvider {
     await this.deleteObject(probe);
   }
 
-  async checkCors(appOrigin: string): Promise<CorsCheckResult> {
-    const origin = appOrigin.replace(/\/$/, '');
-    const requiredConfig = requiredAzureCorsConfig(origin);
+  async checkCors(appOrigin: string | string[]): Promise<CorsCheckResult> {
+    const origins = normalizeOrigins(appOrigin);
+    const requiredConfig = requiredAzureCorsConfig(origins);
     try {
       const props = await this.service.getProperties();
       const rules = props.cors ?? [];
-      const matches = rules.some((rule) => {
-        const origins = rule.allowedOrigins?.split(',').map((o) => o.trim()) ?? [];
+      const matchesOrigin = (rule: (typeof rules)[number], target: string) => {
+        const allowed = rule.allowedOrigins?.split(',').map((o) => o.trim()) ?? [];
         const methods = (rule.allowedMethods ?? '')
           .split(',')
           .map((m) => m.trim().toUpperCase());
         const headers = (rule.allowedHeaders ?? '').toLowerCase();
         const originOk =
-          origins.includes('*') ||
-          origins.some((o) => o.replace(/\/$/, '').toLowerCase() === origin.toLowerCase());
+          allowed.includes('*') ||
+          allowed.some((o) => o.replace(/\/$/, '').toLowerCase() === target.toLowerCase());
         const putOk = methods.includes('PUT') || methods.includes('*');
         const headerOk = headers.includes('*') || headers.includes('content-type');
         return originOk && putOk && headerOk;
-      });
-      if (matches) return { ok: true, requiredConfig };
+      };
+      const missing = origins.filter((o) => !rules.some((r) => matchesOrigin(r, o)));
+      if (missing.length === 0) return { ok: true, requiredConfig };
       return {
         ok: false,
-        reason:
-          'Azure Blob CORS does not allow PUT from your app origin. Apply the CORS rule below on the storage account.',
+        reason: `Azure Blob CORS is missing PUT access for: ${missing.join(', ')}`,
         requiredConfig,
       };
     } catch (err: any) {
       return {
         ok: false,
-        reason: `Could not read Azure CORS (${err?.message || 'unknown'}). Apply the config below, then re-test.`,
+        reason: `Could not read Azure CORS (${err?.message || 'unknown'}). Apply the config below or use the live browser upload test.`,
         requiredConfig,
       };
     }
